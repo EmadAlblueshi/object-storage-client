@@ -214,9 +214,14 @@ default): download anything larger with `getObjectStream`, which reads with back
 * A streamed upload (`putObject` with a `ReadStream`) buffers up to two 8 MiB parts, about 16 MiB,
 while it runs: 50 at once need about 800 MiB. `putFile` streams each part from its file range and
 needs only a few chunks, whatever the file's size.
-* Netty reads and writes through pooled direct buffers, outside the heap. Leave room for them
-between the heap's maximum and the container's limit, e.g. with a `-XX:MaxRAMPercentage` well below
-100 or an explicit `-XX:MaxDirectMemorySize`.
+* The JVM needs memory beyond the heap: metaspace, compiled code, GC data, thread stacks, Netty's
+pooled direct buffers, and the C library's allocator, which keeps memory the JVM has freed.
+Netty's buffers are a small part of it: in the client's soak test (eight transfers at a time,
+`-Xmx512m`) they took 15 to 55 MiB, while the process peaked at 886 MiB resident with 2 CPUs and
+969 MiB with 20 (with a flight recording, over 8 hours). Leave at least 512 MiB between the heap's
+maximum and the container's limit, e.g. `-Xmx512m` (or `-XX:MaxRAMPercentage=40`) with a 1.25 GiB
+limit, and check your service's resident memory under load. `-XX:MaxDirectMemorySize` caps only
+Netty's buffers.
 
 *Connection pool.* A request holds a pooled connection while it runs, an object stream until it is
 read to the end or cancelled, and `putFile` two at a time. Vert.x pools 5 connections per host by

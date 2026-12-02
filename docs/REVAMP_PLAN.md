@@ -81,7 +81,10 @@ published before these gates pass, and the next published version is `1.0.0-RC1`
    release checklist for the commands).
 8. **Real-world use for 1–2 weeks with no API change.** The library runs in a staging
    deployment on Kubernetes, including presigned browser and mobile uploads. Any API change
-   means a new RC and restarts the clock.
+   means a new RC and restarts the clock. To evaluate during Kubernetes staging (owner decision,
+   2026-12-02), not measured yet: glibc's `MALLOC_ARENA_MAX` and the JVM's
+   `-XX:TrimNativeHeapInterval`, two ways to curb the native memory glibc keeps after the JVM
+   frees it (see the pre-bump baseline in "Gate 5 — soak").
 
 **Order of the remaining work for `1.0.0-RC1`** (owner decision, 2026-11-25). One step each: diff
 first, verified with `mvn verify`, committed by the owner, decisions recorded here.
@@ -101,7 +104,9 @@ first, verified with `mvn verify`, committed by the owner, decisions recorded he
    streamed uploads and downloads, cancels, listings, errors and presigned URLs, including ones
    that sign `Content-Length`; flat memory, no leaked connections). If any code changes after the
    soak, it runs again. The soak, its 15-minute validation and three fault-injection runs are done
-   (see "Gate 5 — soak"); the owner's 8-hour run is pending.
+   (see "Gate 5 — soak"). The owner's first 8-hour run passed and is the pre-bump baseline; it
+   doesn't satisfy the gate, which runs on the final code after the Vert.x 5.2.4 bump (owner
+   decision, 2026-12-02).
 
 `1.0.0` then waits for gates 7 and 8.
 
@@ -1082,7 +1087,38 @@ part uploads. Design decisions (owner, 2026-11-22):
   | heap leak | 16 KiB kept per `deleteObject` call (in `impl`) | at minute 5: the live heap grew 97.1 MiB from its baseline (120 → 312 MiB in 4 minutes) |
   | connection never released | every 1,000th operation opens an object stream and drops it | at the first checkpoint: idle, yet 6 requests in flight; then the class-level leak check (finding 2) |
   | Netty buffer leak | a pooled 1 KiB buffer never released, every 100th request (in `impl`) | at the first checkpoint: Netty's leak report, its access record pointing at the injected line |
-- **The 8-hour run:** pending (the owner).
+- **Pre-bump baseline: the owner's first 8-hour run** (2026-11-30 20:30 to 2026-12-01 04:30 UTC),
+  passed. It doesn't satisfy gate 5: the gate run comes on the final code, after the Vert.x 5.2.4
+  bump (owner decision, 2026-12-02).
+  - The code of the commit "Add an on-demand soak test against Silo (gate 5)"; Vert.x 5.2.3, Netty
+    4.2.20.Final, Temurin 25.0.5.1+2; Silo `RELEASE.2026-11-12T00-00-00Z`, ready after 5 min 20 s;
+    20 cores, 125 GiB. The documented command with the recording (`-Xmx512m`,
+    `-XX:SoftRefLRUPolicyMSPerMB=0`).
+  - 2,901,215 operations, none with an unexpected outcome; 46 checkpoints judged after 30 minutes
+    of warm-up, no violation.
+  - Live heap 50.4 to 50.7 MiB (+0.0 MiB/h). Netty direct memory 27.1 MiB, flat (-0.1 MiB/h). JVM
+    direct buffers 0.0 MiB (28.5 MiB in the validation, on JDK 21). Threads 67 and other open
+    files 163 throughout. At most 16 sockets and 16 connections (the
+    pools hold 28); nothing waiting or in flight at any checkpoint; no `CLOSE_WAIT`, open upload or
+    leftover object; nothing left after closing; no leak report.
+  - Latency: p99 at most 371 ms, and max at most 788 ms, for every operation but the streamed
+    download (p50 19 ms, p99 4,194 ms, max 5,262 ms). One streamed download in twelve reads the
+    24 MiB fixture pausing after every chunk until a 1 ms timer fires, and Vert.x delivers a
+    response body in chunks of at most 8 KiB (the `HttpClientOptions` default): 3,073 timers in a
+    row, 3.4 s on an idle machine (measured), 4.2 s at p99 under load.
+  - Resident memory: 716 MiB at the first checkpoint, 849 MiB at the last. Its growth slowed from
+    92 MiB/h in the first hour to 1.8 MiB/h over the last two. The peak was 969 MiB, in the
+    recording's 1-second samples (931 MiB at the 99th percentile of the per-minute peaks). After
+    a collection the committed heap stayed between 170 and 339 MiB, and metaspace at 58 MiB.
+  - GC, over the recorded part: 5.7% of the time in pauses, the longest 6.8 ms under load and
+    21 ms in the checkpoints' full collections. 77% of the collections were started by humongous
+    allocations (arrays of 512 KiB or more, half a G1 region).
+  - The recording, capped at 2 GiB, kept the last 6 h 12 min. The owner archived the report and
+    the recording.
+  - **Analysis:** the streamed-download tail is the soak's own slow consumer (a 1 ms timer per
+    8 KiB chunk), not the pool, server or client. RSS growth is memory glibc keeps after the JVM
+    frees it, levelling off (+92 → +1.8 MiB/h); JVM-tracked memory stays flat (NMT). The JVM's
+    direct-buffer counter reads 0 on JDK 25: Netty 4.2 allocates through `java.lang.foreign`.
 
 ### Unreproduced build failure (2026-11-22, during step 4b)
 One `mvn test` run (an incremental build: a clean main-only compile, then edited test files)
