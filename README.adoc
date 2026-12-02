@@ -1,7 +1,7 @@
 = vertx-s3-client
 :icons: font
 
-image:https://github.com/EmadAlblueshi/object-storage-client/actions/workflows/ci.yml/badge.svg?branch=master["Build Status", link="https://github.com/EmadAlblueshi/object-storage-client/actions?query=workflow%3ACI"]
+image:https://github.com/EmadAlblueshi/vertx-s3-client/actions/workflows/ci.yml/badge.svg?branch=master["Build Status", link="https://github.com/EmadAlblueshi/vertx-s3-client/actions?query=workflow%3ACI"]
 
 A simple, lean, idiomatic https://vertx.io[Vert.x] 5 client for buckets, objects and presigned
 URLs on S3-compatible storage: Amazon S3, DigitalOcean Spaces, MinIO, …
@@ -26,7 +26,7 @@ Maven:
 <dependency>
   <groupId>io.github.emadalblueshi</groupId>
   <artifactId>vertx-s3-client</artifactId>
-  <version>1.0.0-SNAPSHOT</version>
+  <version>1.0.0-RC.1</version>
 </dependency>
 ----
 
@@ -34,11 +34,10 @@ Gradle:
 
 [source,groovy]
 ----
-implementation 'io.github.emadalblueshi:vertx-s3-client:1.0.0-SNAPSHOT'
+implementation 'io.github.emadalblueshi:vertx-s3-client:1.0.0-RC.1'
 ----
 
-No version has been released yet. Until then, build and install it locally with
-`mvn -DskipTests install`.
+`1.0.0-RC.1` is the first release candidate for `1.0.0`.
 
 == Quick start
 
