@@ -32,6 +32,9 @@
     <vertx.version>5.2.3</vertx.version>
     <asciidoc.dir>${project.basedir}/src/main/asciidoc</asciidoc.dir>
     <jar.manifest>${project.basedir}/src/main/resources/META-INF/MANIFEST.MF</jar.manifest>
+    <!-- JVM flags for the test JVM from the command line (-DargLine=...), e.g. for the soak;
+         surefire appends the module reads the tests need -->
+    <argLine></argLine>
   </properties>
 
   <dependencyManagement>
@@ -286,6 +289,14 @@
             <id>default-testCompile</id>
             <configuration>
               <proc>none</proc>
+              <!-- Tests read a thread's allocated bytes (com.sun.management.ThreadMXBean); the module
+                   itself reads neither management module. The same reads are added at run time. -->
+              <compilerArgs>
+                <arg>--add-modules</arg>
+                <arg>jdk.management</arg>
+                <arg>--add-reads</arg>
+                <arg>io.github.emadalblueshi.vertx.s3=java.management,jdk.management</arg>
+              </compilerArgs>
             </configuration>
           </execution>
         </executions>
@@ -295,6 +306,8 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <version>${maven-surefire-plugin.version}</version>
         <configuration>
+          <!-- ${argLine} is the flags given with -DargLine (the property above when none are) -->
+          <argLine>${argLine} --add-reads io.github.emadalblueshi.vertx.s3=java.management,jdk.management</argLine>
           <systemPropertyVariables>
             <!-- Release gate 4: Netty tracks every buffer; NettyLeakCheck fails on any leak report -->
             <io.netty.leakDetection.level>paranoid</io.netty.leakDetection.level>

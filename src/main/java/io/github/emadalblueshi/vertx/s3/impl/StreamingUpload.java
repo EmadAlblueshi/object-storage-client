@@ -12,6 +12,7 @@ import io.github.emadalblueshi.vertx.s3.S3CompletedPart;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpHeaders;
 import io.vertx.core.streams.ReadStream;
 
 /**
@@ -21,10 +22,13 @@ import io.vertx.core.streams.ReadStream;
  *   <li>The source is paused by the caller before the upload starts; its events are handled on the
  *   caller's context (inline when the source runs there, otherwise handed over in order), where all
  *   the state below lives.</li>
+ *   <li>A part is kept as the source's chunks ({@link PartChunks}): nothing is copied but runs of
+ *   tiny chunks, and the part is sent as a streamed body with its exact {@code Content-Length},
+ *   each chunk dropped once written. A source must not change a buffer after emitting it.</li>
  *   <li>A full part is shipped only when the next byte (or the end) arrives, so the last part is
  *   never empty. One part uploads while the next one fills; when that one is full too, the source
  *   is paused until the upload finishes. At most two parts (plus the chunks that arrive after the
- *   pause) are buffered.</li>
+ *   pause) are held.</li>
  *   <li>Over plain HTTP each part is hashed incrementally as its chunks arrive; over HTTPS nothing
  *   is hashed ({@code UNSIGNED-PAYLOAD}).</li>
  *   <li>On any failure (source, part, completion, the part limit, or the client closing) the
@@ -33,6 +37,9 @@ import io.vertx.core.streams.ReadStream;
  * </ul>
  */
 final class StreamingUpload implements ActiveUpload {
+
+  /** Hashing copies chunks through one array of this size, not a new array per chunk. */
+  private static final int HASH_COPY_SIZE = 8 * 1024;
 
   private final S3ClientImpl client;
   private final ContextSupport.Caller caller;
@@ -46,8 +53,11 @@ final class StreamingUpload implements ActiveUpload {
   private final Promise<String> result;
 
   // State, only touched on the caller's context
-  private Buffer current;
+  private PartChunks current;
   private MessageDigest digest;
+  private byte[] hashCopy;
+  /** The part whose request is in flight, while its chunks are being written. */
+  private PartChunks sending;
   private final Deque<Buffer> backlog = new ArrayDeque<>();
   private final List<S3CompletedPart> parts = new ArrayList<>();
   private String uploadId;
@@ -128,18 +138,18 @@ final class StreamingUpload implements ActiveUpload {
         continue;
       }
       if (current == null) {
-        current = Buffer.buffer();
+        current = new PartChunks();
         digest = hashParts ? HashUtil.sha256() : null;
       }
       Buffer chunk = backlog.poll();
-      int room = partSize - current.length();
+      int room = (int) (partSize - current.length());
       if (chunk.length() > room) {
         backlog.addFirst(chunk.slice(room, chunk.length()));
         chunk = chunk.slice(0, room);
       }
-      current.appendBuffer(chunk);
+      current.add(chunk);
       if (digest != null) {
-        digest.update(chunk.getBytes());
+        hash(chunk);
       }
     }
     if (failure == null && !ended) {
@@ -155,17 +165,17 @@ final class StreamingUpload implements ActiveUpload {
       return;
     }
     int partNumber = nextPartNumber++;
-    Buffer body = current;
-    String hash = digest == null ? null : HashUtil.hex(digest.digest());
+    PartChunks body = current;
+    String payloadHash = digest == null ? S3SignatureV4.UNSIGNED_PAYLOAD : HashUtil.hex(digest.digest());
     current = null;
     digest = null;
     busy = true;
     Future<String> id = uploadId != null ? caller.succeeded(uploadId)
       : client.createUpload(caller, bucket, key, headers).map(created -> uploadId = created);
-    id.compose(created -> failure != null ? caller.<String>failed(failure)
-        : client.uploadPart(caller, bucket, key, created, partNumber, body, hash))
+    id.compose(created -> failure != null ? caller.<String>failed(failure) : sendPart(created, partNumber, body, payloadHash))
       .onComplete(ar -> {
         busy = false;
+        sending = null;
         if (ar.succeeded()) {
           parts.add(new S3CompletedPart(partNumber, ar.result()));
         } else if (failure == null) {
@@ -182,6 +192,48 @@ final class StreamingUpload implements ActiveUpload {
       });
   }
 
+  /** Sends a part as a streamed body with its exact length; the Future gives its ETag. */
+  private Future<String> sendPart(String uploadId, int partNumber, PartChunks body, String payloadHash) {
+    sending = body;
+    return client.uploadPartStreamed(caller, bucket, key, uploadId, partNumber, body, body.length(), payloadHash).response
+      .compose(response -> {
+        String etag = response.headers.get(HttpHeaders.ETAG);
+        return etag == null || etag.isEmpty()
+          ? caller.<String>failed(new S3ClientException("UploadPart response without an ETag (part " + partNumber + ")", null))
+          : caller.succeeded(etag);
+      });
+  }
+
+  /** Adds {@code chunk} to the part's digest, copying it through one reused array. */
+  private void hash(Buffer chunk) {
+    if (hashCopy == null) {
+      hashCopy = new byte[HASH_COPY_SIZE];
+    }
+    int size = chunk.length();
+    for (int start = 0; start < size; start += HASH_COPY_SIZE) {
+      int end = Math.min(size, start + HASH_COPY_SIZE);
+      chunk.getBytes(start, end, hashCopy, 0);
+      digest.update(hashCopy, 0, end - start);
+    }
+  }
+
+  /**
+   * The buffers this upload holds: the part being filled, the chunks waiting for it, and what the
+   * part in flight hasn't written yet. On the upload's context. For tests.
+   */
+  int heldBuffers() {
+    return (current == null ? 0 : current.heldBuffers()) + backlog.size() + (sending == null ? 0 : sending.heldBuffers());
+  }
+
+  /** The bytes of {@link #heldBuffers()}. On the upload's context. For tests. */
+  long heldBytes() {
+    long held = (current == null ? 0 : current.heldBytes()) + (sending == null ? 0 : sending.heldBytes());
+    for (Buffer chunk : backlog) {
+      held += chunk.length();
+    }
+    return held;
+  }
+
   /** Once the source has ended and nothing is pending: one PutObject, or the last part and completion. */
   private void finishIfIdle() {
     if (!ended || busy || !backlog.isEmpty() || failure != null || finishing) {
@@ -190,12 +242,22 @@ final class StreamingUpload implements ActiveUpload {
     if (uploadId == null && nextPartNumber == 1) {
       finishing = true;
       busy = true;
-      Buffer body = current == null ? Buffer.buffer() : current;
+      PartChunks body = current;
       String hash = digest == null ? null : HashUtil.hex(digest.digest());
       current = null;
       digest = null;
-      client.putBuffered(caller, bucket, key, headers, body, hash).onComplete(ar -> {
+      Future<String> etag;
+      if (body == null || body.length() == 0) {
+        etag = client.putBuffered(caller, bucket, key, headers, Buffer.buffer(), hash);
+      } else {
+        sending = body;
+        etag = client.putStreamed(caller, bucket, key, headers, body, body.length(),
+            hash == null ? S3SignatureV4.UNSIGNED_PAYLOAD : hash).response
+          .map(response -> response.headers.get(HttpHeaders.ETAG));
+      }
+      etag.onComplete(ar -> {
         busy = false;
+        sending = null;
         client.unregister(this);
         if (ar.succeeded()) {
           result.tryComplete(ar.result());

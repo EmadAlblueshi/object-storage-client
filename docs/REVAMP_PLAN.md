@@ -106,11 +106,21 @@ first, verified with `mvn verify`, committed by the owner, decisions recorded he
    soak, it runs again. The soak, its 15-minute validation and three fault-injection runs are done
    (see "Gate 5 — soak"). The owner's first 8-hour run passed and is the pre-bump baseline; it
    doesn't satisfy the gate, which runs on the final code after the Vert.x 5.2.4 bump (owner
-   decision, 2026-12-02).
+   decision, 2026-12-02). The streamed-upload part-buffer fix lands before it (see "Streamed-upload
+   part buffer"), an internal bug fix allowed under the feature freeze (owner decision,
+   2026-12-02).
 
 `1.0.0` then waits for gates 7 and 8.
 
 **After 1.0.0:** an API compatibility check (japicmp or revapi) in CI.
+
+**1.1.0 candidates:** `FileUpload` hashing a range over plain HTTP copies every chunk
+(`chunk.getBytes()`); the reused array `StreamingUpload` hashes through would avoid it. HTTP only:
+production uses HTTPS, which hashes nothing (owner decision, 2026-12-02).
+
+**Pending docs change:** when the core principles R1–R4 land in the repository, the idiom audit's
+decisions R1–R6 ([`VERTX_IDIOM_AUDIT.md`](VERTX_IDIOM_AUDIT.md)) become A1–A6 everywhere they are
+referenced, so the two numberings don't clash (owner decision, 2026-12-02).
 
 **Not needed for 1.0:** a Spaces CI job, more backends, retries, extra options.
 
@@ -1119,6 +1129,55 @@ part uploads. Design decisions (owner, 2026-11-22):
     8 KiB chunk), not the pool, server or client. RSS growth is memory glibc keeps after the JVM
     frees it, levelling off (+92 → +1.8 MiB/h); JVM-tracked memory stays flat (NMT). The JVM's
     direct-buffer counter reads 0 on JDK 25: Netty 4.2 allocates through `java.lang.foreign`.
+
+### Streamed-upload part buffer (owner decisions, 2026-12-02)
+- **Finding** (the pre-bump baseline's recording):
+  - `StreamingUpload` started each part with `Buffer.buffer()` and appended every chunk, so an
+    8 MiB part was reallocated seven times (64 KiB to 8 MiB). That is about 16 MiB allocated and
+    8 MiB copied per part, five of the arrays humongous.
+  - It was 8% of all allocation in the recording and 5% of the event loops' CPU.
+- **Decision:** keep a part as the source's own buffers (`impl.PartChunks`). Send them with the
+  exact `Content-Length` through `Transport.executeStreamed`, the path a `putFile` range takes.
+  - Presizing was rejected: without the stream's length it either wastes 8 MiB per small upload
+    or still regrows.
+  - Runs of chunks under 4 KiB are appended into buffers of at most 64 KiB. This is required:
+    otherwise a source of tiny chunks would hold one `Buffer` per chunk.
+  - Over plain HTTP, parts are hashed through one reused array instead of a copy of every chunk.
+  - `S3ClientImpl.uploadPart(Buffer)` is gone.
+- **Every resource is released (R4):** a part keeps the source's buffers until they are written,
+  as any `WriteStream` does. It drops each one once written, and all of them on failure, abort or
+  close.
+  - Vert.x buffers aren't reference counted, so nothing else needs releasing.
+  - The `putObject(ReadStream)` javadoc says a stream must not change a buffer after emitting it.
+- **Reproducer** (`StreamingUploadMemoryTest`, written and run first): 24 MiB in 64 KiB chunks
+  against a plain-HTTP stub, in three 8 MiB parts.
+  - Before the fix, the uploading event loop allocated 3.03 bytes per byte streamed on JDK 25, 21
+    and 11: 1.99 for the regrowth, 1.00 for the hashing copies and 0.04 for the rest.
+  - After the fix it allocated 0.33 to 0.39, under paranoid leak detection. Most of what remains
+    is the detector's stack trace at every buffer access.
+  - The test asserts less than 1, which also rules out one copy per part.
+  - Measured once with leak detection off, as in production:
+
+  | Chunks | Before | After |
+  |---|---|---|
+  | 8 KiB | 3.01 | 0.042 |
+  | 64 KiB | 3.00 | 0.009 |
+  | 1 MiB | 2.88 | 0.006 |
+
+- **Tiny chunks:** 100-byte chunks, 256 KiB parts. An upload waiting for part 1's reply holds
+  262,156 bytes in 6 buffers. Without the refinement it holds 2,623, which fails the test's bound.
+- **Memory per upload:** 8 uploads, each waiting for part 1's reply with part 2 full, measured as
+  live heap after GC.
+  - With the fix: 8.2 MiB per upload.
+  - Before it: 16 MiB of live data, but 32 MiB of heap in the test JVM, whose 16 MiB G1 regions
+    hold one 8 MiB array each.
+  - The README, the manual and the `putObject(ReadStream)` javadoc now say at most 16 MiB, about
+    8 MiB while the server keeps up.
+- **Test run:** reading a thread's allocated bytes needs `com.sun.management`. The pom adds the
+  module reads to the test compile and to surefire's `argLine`, after `${argLine}`, so the soak's
+  `-DargLine` flags still reach the test JVM.
+  - Chosen over reflection: declared once, verified on JDK 25, 21 and 11, and the module itself is
+    unchanged.
 
 ### Unreproduced build failure (2026-11-22, during step 4b)
 One `mvn test` run (an incremental build: a clean main-only compile, then edited test files)

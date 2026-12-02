@@ -125,8 +125,15 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC1`, any public API change
 ## Build tooling policy
 - The revamp is about the API. Change build tooling **only where a recorded decision requires
   it**: removing web-client and Jackson, the Testcontainers/JUnit versions, `--release 11`, the
-  processor wiring for codegen and docgen, and the filtered `src/main/resources-filtered`
-  directory that supplies the `User-Agent` version.
+  processor wiring for codegen and docgen, the filtered `src/main/resources-filtered`
+  directory that supplies the `User-Agent` version, and the test-only module reads below (owner
+  decision, 2026-12-02).
+- Tests read a thread's allocated bytes through `com.sun.management`, and the module reads
+  neither management module: the test compile adds `--add-modules jdk.management` and
+  `--add-reads io.github.emadalblueshi.vertx.s3=java.management,jdk.management`, and surefire's
+  `argLine` adds the same reads after `${argLine}` (the `argLine` property, empty unless given
+  with `-DargLine`). Surefire's `@{argLine}` would read the pom's empty property and drop the
+  `-DargLine` flags.
 - Leave the rest of the existing build, site and doc setup as it is: docgen, the asciidoctor
   site, javadoc, the source and test jars, Central publishing and the gpg profile.
 
@@ -158,13 +165,14 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC1`, any public API change
   it before `mvn clean`.
 - Soak with a Java Flight Recording, so a failed run can be diagnosed without running it again
   blind: use `-DargLine="-Xmx512m -XX:SoftRefLRUPolicyMSPerMB=0 -XX:StartFlightRecording=filename=target/soak.jfr,settings=default,memory-leaks=gc-roots,jdk.GCPhaseParallel#enabled=false,maxage=10h,maxsize=2g,dumponexit=true -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=target"`
-  (JDK 17+). `argLine` reaches the forked test JVM, and the pom sets none, so nothing is
-  overridden; `MAVEN_OPTS` only reaches Maven's own JVM, not the tests. `memory-leaks=gc-roots`
-  records stack traces and paths to GC roots for sampled objects still alive at exit;
-  `jdk.GCPhaseParallel` is off because it alone would fill most of the recording. With the 512 MiB
-  heap the recording still grows about 5 MB per minute of load (mostly GC events), so `maxsize=2g`
-  keeps roughly the last 6 hours; a run that fails stops at its first violation, so its recording
-  reaches back that far from the failure. The recording is written when the test JVM exits;
+  (JDK 17+). `-DargLine` reaches the forked test JVM, followed by the module reads the pom adds
+  (see "Build tooling policy"); `MAVEN_OPTS` only reaches Maven's own JVM, not the tests.
+  `memory-leaks=gc-roots` records stack traces and paths to GC roots for sampled objects still
+  alive at exit; `jdk.GCPhaseParallel` is off because it alone would fill most of the recording.
+  With the 512 MiB heap the recording still grows about 5 MB per minute of load (mostly GC
+  events), so `maxsize=2g` keeps roughly the last 6 hours; a run that fails stops at its first
+  violation, so its recording reaches back that far from the failure. The recording is written
+  when the test JVM exits;
   `jcmd <pid> JFR.dump name=1 filename=target/soak-now.jfr` copies it while the soak runs. Read it
   with JDK Mission Control, or `jfr summary target/soak.jfr` and
   `jfr print --events jdk.OldObjectSample target/soak.jfr`. A slow leak of small objects under this
@@ -282,10 +290,21 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC1`, any public API change
   stays paused (unread) if the upload doesn't start. Its events are handled on the caller's
   context (handed over in order when the source runs elsewhere). Fixed 8 MiB parts
   (`S3ClientImpl.STREAM_PART_SIZE`); a full part is shipped only when the next byte or the end
-  arrives, so a stream within one part is one PutObject and the last part is never empty. One part
-  uploads while the next fills; the source is paused while a full part waits, so at most about
-  16 MiB is buffered per upload. Over plain HTTP each part is hashed incrementally as its chunks
-  arrive. A stream over 10,000 parts (78 GiB) fails with an `S3ClientException`. Every failure
+  arrives, so a stream within one part is one PutObject and the last part is never empty.
+  - A part is kept as the source's own buffers (`impl.PartChunks`), never copied into a part-sized
+    buffer (owner decision, 2026-12-02: grown by appending, it allocated 2 bytes per byte streamed,
+    mostly humongous arrays). Runs of chunks under 4 KiB are appended into buffers of at most
+    64 KiB, so a source of tiny chunks leaves a few buffers per part, not one per chunk. The part
+    is sent like a `putFile` range, through `Transport.executeStreamed` with its exact
+    `Content-Length`, and each buffer is dropped once written.
+  - One part uploads while the next fills; the source is paused while a full part waits, so an
+    upload holds at most two parts (16 MiB), about 8 MiB while the server keeps up.
+  - The source must not change a buffer after emitting it, as with any `WriteStream`; the
+    `putObject(ReadStream)` javadoc says so.
+  - Over plain HTTP each part is hashed incrementally as its chunks arrive, copied through one
+    reused array.
+
+  A stream over 10,000 parts (78 GiB) fails with an `S3ClientException`. Every failure
   (source, part, completion, limit, client close) lets an in-flight request settle, aborts the
   multipart upload and fails with the original cause; a failed abort is attached as suppressed.
   Closing the client aborts the streamed uploads in progress before the transport closes.
@@ -489,6 +508,12 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC1`, any public API change
   exact and inexact multiples; a stream that fails mid-upload leaves no open upload and no object.
 - Streaming tests cover backpressure (slow consumer), empty stream, exact part-size multiples,
   failures, and abort.
+- Streamed-upload memory (`StreamingUploadMemoryTest`, owner decision, 2026-12-02) is tested
+  against a plain-HTTP stub on its own `Vertx` that checks every body against its signed hash:
+  - The uploading event loop allocates less than one byte per byte streamed: 24 MiB in 64 KiB
+    chunks, 8 MiB parts. A part buffer grown by appending allocated 3, and one copy per part
+    would allocate over 1; paranoid leak detection alone leaves about 0.4.
+  - A source of 100-byte chunks leaves at most a few buffers per part while a part waits.
 - Test data is generated at runtime: random bytes of exact sizes (e.g. 0, 1 byte, 5 MiB,
   n × 5 MiB, 5 MiB + 1). Never commit large binary fixtures.
 - `PackagePolicyTest` enforces the package layout on the compiled classes: everything is in

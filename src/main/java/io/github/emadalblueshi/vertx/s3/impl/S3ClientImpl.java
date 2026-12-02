@@ -493,20 +493,6 @@ public final class S3ClientImpl implements S3Client {
       .withPayloadHash(payloadHash), body, length);
   }
 
-  /** UploadPart, which the client only uses for streamed uploads; the Future gives the part's ETag. */
-  Future<String> uploadPart(ContextSupport.Caller caller, String bucket, String key, String uploadId, int partNumber,
-                            Buffer body, String sha256Hex) {
-    return transport.execute(caller, new S3Request(HttpMethod.PUT, bucket, key,
-          List.of(Map.entry("partNumber", Integer.toString(partNumber)), Map.entry("uploadId", uploadId)), List.of(), body)
-        .withPayloadHash(sha256Hex))
-      .compose(response -> {
-        String etag = response.headers.get(HttpHeaders.ETAG);
-        return etag == null || etag.isEmpty()
-          ? caller.failed(new S3ClientException("UploadPart response without an ETag (part " + partNumber + ")", null))
-          : caller.succeeded(etag);
-      });
-  }
-
   Future<String> completeUpload(ContextSupport.Caller caller, String bucket, String key, String uploadId,
                                 List<S3CompletedPart> parts) {
     Buffer body;

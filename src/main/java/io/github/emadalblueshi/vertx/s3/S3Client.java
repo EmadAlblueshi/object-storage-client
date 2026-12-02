@@ -146,8 +146,10 @@ public interface S3Client {
    * and read only as fast as the upload proceeds.
    * <p>
    * A stream that ends within the first 8 MiB is sent as one PutObject; a longer one as a multipart
-   * upload of 8 MiB parts, one uploading while the next one is read, so at most about 16 MiB is
-   * buffered per upload. A stream is limited to 10,000 parts (78 GiB; upload larger files with
+   * upload of 8 MiB parts, one uploading while the next one is read. The upload keeps the buffers
+   * the stream emits, without copying them, until they are sent: at most two parts (16 MiB), about
+   * 8 MiB while the server keeps up. So the stream must not change a buffer after emitting it.
+   * A stream is limited to 10,000 parts (78 GiB; upload larger files with
    * {@link #putFile(String, String, String)}). If the stream fails, a part
    * or the completion fails, or the client is closed, the multipart upload is aborted and the
    * Future fails. With invalid arguments the stream isn't read and stays paused.
