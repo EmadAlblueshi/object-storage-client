@@ -43,10 +43,19 @@ presigned POST, ListBuckets pagination, per-operation timeout settings, a retry 
 
 ## 1.0.0 release gates (owner decision, 2026-11-21)
 **1.0.0 means correct under load and over time**, not just feature-complete. No version is
-published before these gates pass, and the next published version is `1.0.0-RC1` (no
+published before these gates pass, and the first published version is `1.0.0-RC.1` (no
 `0.5.0`). A gate is only relaxed or dropped by the owner.
 
-**Gates for `1.0.0-RC1`** (published to Maven Central):
+**Release candidates** (owner decision, 2026-12-02): versioned `1.0.0-RC.N`, tagged `v1.0.0-RC.N`.
+- `1.0.0-RC.1` is released on Vert.x 5.2.3, without waiting for 5.2.4. Its code is that of the
+  commit "Send streamed upload parts as the source's own chunks"; the release commit adds only the
+  version. The 8-hour soak runs on the release commit itself, which is tagged once the soak passes
+  (see "Phase 6 — release checklist").
+- `1.0.0-RC.2` follows the Vert.x 5.2.4 bump and its own soak.
+- Maven orders the versions as intended: `1.0.0-RC.1` < `1.0.0-RC.2` < `1.0.0-RC.10` <
+  `1.0.0-SNAPSHOT` < `1.0.0` (checked with Maven 3.10.2's `ComparableVersion`).
+
+**Gates for each release candidate** (published to Maven Central):
 1. **Scope complete.** Everything under "In scope" is implemented: the presigner (Phase 3),
    streaming uploads (Phase 4) and lean hardening (Phase 5). Step 9 (CopyObject, DeleteObjects)
    was explicitly dropped by the owner (2026-11-21); both can be added in 1.x without breaking
@@ -70,6 +79,9 @@ published before these gates pass, and the next published version is `1.0.0-RC1`
    - presigned URLs.
 
    It asserts flat memory and no leaked connections. It runs on demand, never in regular CI.
+   Each release candidate's code gets its own 8-hour run (owner decision, 2026-12-02):
+   `1.0.0-RC.1`'s on Vert.x 5.2.3 with the streamed-upload part-buffer fix, `1.0.0-RC.2`'s after
+   the Vert.x 5.2.4 bump.
 6. **Ceph RGW suites pass:** the shared suites against the opt-in Ceph RGW backend, the gateway
    DigitalOcean Spaces is built on (the `Ceph RGW` workflow, or
    `S3_TEST_CEPH=true mvn test -Dtest='S3Client*CephTest,S3Client*CephTlsTest' -Dsurefire.failIfNoSpecifiedTests=false`)
@@ -86,7 +98,7 @@ published before these gates pass, and the next published version is `1.0.0-RC1`
    `-XX:TrimNativeHeapInterval`, two ways to curb the native memory glibc keeps after the JVM
    frees it (see the pre-bump baseline in "Gate 5 — soak").
 
-**Order of the remaining work for `1.0.0-RC1`** (owner decision, 2026-11-25). One step each: diff
+**Order of the remaining work for `1.0.0-RC.1`** (owner decision, 2026-11-25). One step each: diff
 first, verified with `mvn verify`, committed by the owner, decisions recorded here.
 1. Step 4d, the signed `Content-Length` (D6): done.
 2. The Phase 5 log-redaction audit (see "Phase 5 — log-redaction audit"): done.
@@ -104,13 +116,16 @@ first, verified with `mvn verify`, committed by the owner, decisions recorded he
    streamed uploads and downloads, cancels, listings, errors and presigned URLs, including ones
    that sign `Content-Length`; flat memory, no leaked connections). If any code changes after the
    soak, it runs again. The soak, its 15-minute validation and three fault-injection runs are done
-   (see "Gate 5 — soak"). The owner's first 8-hour run passed and is the pre-bump baseline; it
-   doesn't satisfy the gate, which runs on the final code after the Vert.x 5.2.4 bump (owner
-   decision, 2026-12-02). The streamed-upload part-buffer fix lands before it (see "Streamed-upload
-   part buffer"), an internal bug fix allowed under the feature freeze (owner decision,
+   (see "Gate 5 — soak"). The owner's first 8-hour run passed and is the pre-bump baseline. The
+   streamed-upload part-buffer fix, an internal bug fix allowed under the feature freeze, landed
+   in the commit "Send streamed upload parts as the source's own chunks" (see "Streamed-upload part
+   buffer"). `1.0.0-RC.1`'s gate run is the owner's 8-hour soak of the commit "Release
+   1.0.0-RC.1", which adds only the version to that code, on Vert.x 5.2.3 (owner decision,
    2026-12-02).
+7. Release `1.0.0-RC.1` once that soak passes, tagging the soaked commit, by the steps in "Phase 6 —
+   release checklist".
 
-`1.0.0` then waits for gates 7 and 8.
+`1.0.0-RC.2` follows the Vert.x 5.2.4 bump and its soak. `1.0.0` then waits for gates 7 and 8.
 
 **After 1.0.0:** an API compatibility check (japicmp or revapi) in CI.
 
@@ -939,7 +954,7 @@ part uploads. Design decisions (owner, 2026-11-22):
   and two harness checks that don't apply to non-Vert.x callers. No leak reports.
 - Environment: `quay.io/ceph/ceph:v20.2.5`, Docker 29.10.0, Temurin 21.0.9 and 11.0.33.
 - The `Ceph RGW` workflow runs from the default branch only, so it can't run before `revamping` is
-  merged. Dispatch it after the merge, before tagging `1.0.0-RC1`; the gate's checklist item stays
+  merged. Dispatch it after the merge, before tagging `v1.0.0-RC.1`; the gate's checklist item stays
   open until then.
 
 ### Gate 5 — soak (owner decisions, 2026-11-26)
@@ -1098,8 +1113,9 @@ part uploads. Design decisions (owner, 2026-11-22):
   | connection never released | every 1,000th operation opens an object stream and drops it | at the first checkpoint: idle, yet 6 requests in flight; then the class-level leak check (finding 2) |
   | Netty buffer leak | a pooled 1 KiB buffer never released, every 100th request (in `impl`) | at the first checkpoint: Netty's leak report, its access record pointing at the injected line |
 - **Pre-bump baseline: the owner's first 8-hour run** (2026-11-30 20:30 to 2026-12-01 04:30 UTC),
-  passed. It doesn't satisfy gate 5: the gate run comes on the final code, after the Vert.x 5.2.4
-  bump (owner decision, 2026-12-02).
+  passed. It doesn't satisfy gate 5 (owner decision, 2026-12-02): `1.0.0-RC.1`'s gate run is the
+  8-hour soak of the commit "Release 1.0.0-RC.1" (the part-buffer fix, on Vert.x 5.2.3), and
+  `1.0.0-RC.2`'s follows the Vert.x 5.2.4 bump.
   - The code of the commit "Add an on-demand soak test against Silo (gate 5)"; Vert.x 5.2.3, Netty
     4.2.20.Final, Temurin 25.0.5.1+2; Silo `RELEASE.2026-11-12T00-00-00Z`, ready after 5 min 20 s;
     20 cores, 125 GiB. The documented command with the recording (`-Xmx512m`,
@@ -1129,6 +1145,8 @@ part uploads. Design decisions (owner, 2026-11-22):
     8 KiB chunk), not the pool, server or client. RSS growth is memory glibc keeps after the JVM
     frees it, levelling off (+92 → +1.8 MiB/h); JVM-tracked memory stays flat (NMT). The JVM's
     direct-buffer counter reads 0 on JDK 25: Netty 4.2 allocates through `java.lang.foreign`.
+- **`1.0.0-RC.1`'s gate run:** the owner's 8-hour soak of the commit "Release 1.0.0-RC.1" (Vert.x
+  5.2.3, with the part-buffer fix): pending.
 
 ### Streamed-upload part buffer (owner decisions, 2026-12-02)
 - **Finding** (the pre-bump baseline's recording):
@@ -1267,7 +1285,7 @@ Library-relevant points; to be confirmed at gate 7 where testable.
 ### Phase 6 — release checklist
 The release gates are in "1.0.0 release gates" at the top of this file. This checklist holds
 the concrete steps.
-- [x] For `1.0.0-RC1`: remove the "being rewritten" WARNING banner from the manual
+- [x] For `1.0.0-RC.1`: remove the "being rewritten" WARNING banner from the manual
   (`src/main/asciidoc/index.adoc`) and the "under active development" WARNING from `README.adoc`.
 - [x] Gate 3: a "Running in Kubernetes" section in `README.adoc`: memory limits and why large
   objects must be streamed, pool sizing, closing the client on graceful shutdown, and the
@@ -1276,15 +1294,39 @@ the concrete steps.
   `putFile` streams file ranges and needs only a few chunks per upload.
 - [x] Gate 3: a migration note from `object-storage-client` 0.4.x: new coordinates and package;
   the old API is replaced, not migrated.
-- [ ] After the GitHub rename to `vertx-s3-client`: point the README's CI badge and links at the
-  new repository.
+- [ ] Release `1.0.0-RC.1` (the owner; the same steps for every release):
+  0. Before the first release, check the repository's secrets: `SONATYPE_NEXUS_USERNAME` and
+     `SONATYPE_NEXUS_PASSWORD` must hold a Central Portal user token; `GPG_PRIVATE_KEY` and
+     `MAVEN_GPG_PASSPHRASE` must be set. The GPG public key must be on a public key server.
+  1. Rename the GitHub repository to `vertx-s3-client`, the name the pom's `url` and `scm` already
+     use; GitHub redirects the old name. Point the README's CI badge and links at it.
+  2. Make the release commit: the pom's `version` and the README's dependency snippets become
+     `1.0.0-RC.1`.
+     - The manual takes `${maven.version}` from the pom, and the `User-Agent` version is filtered
+       from it at build time.
+     - The 8-hour soak (gate 5) runs on this commit. If it ran on an earlier commit instead,
+       nothing under `src` may differ: `git diff <soaked commit> HEAD -- src` is empty.
+  3. Once the soak passes, mark the pull request ready and merge it into `master`, keeping the
+     commits (a merge commit or a fast-forward, not a squash). CI's snapshot deploy skips a version
+     without `-SNAPSHOT`.
+  4. Dispatch the `Ceph RGW` workflow on `master` (gate 6) and wait for it to pass.
+  5. Tag the release commit `v1.0.0-RC.1` and push the tag. CI tests it, then runs
+     `mvn deploy -Prelease` on JDK 11, which signs, uploads to the Central Portal and waits for
+     validation.
+     - Nothing is published automatically (`autoPublish` is off): publish the validated deployment
+       in the Central Portal.
+  6. Create a GitHub release from the tag, marked as a pre-release.
+  7. Set the pom back to `1.0.0-SNAPSHOT` on a branch; the README keeps the released version.
+     - Pushes to `master` then deploy snapshots to the Central Portal, which needs snapshots
+       enabled for the namespace.
 - [ ] Publish the generated manual (e.g. GitHub Pages, from `mvn -DskipTests package site`) and
   link it from the README's "Documentation" section instead of the manual's source.
-- [ ] Gate 6 (required for `1.0.0-RC1`): the `Ceph RGW` workflow is green (it runs from the default
-  branch, so after `revamping` is merged; until then, run the Ceph suites locally). Local runs are
-  green (2026-11-26): dispatch the workflow after the merge, before tagging `1.0.0-RC1`.
-- [ ] Gate 7 (required for `1.0.0`, not for `1.0.0-RC1`): run the external profile against real
-  Spaces, in both addressing styles:
+- [ ] Gate 6 (required for each release candidate): the `Ceph RGW` workflow is green. It runs from
+  the default branch, so after `revamping` is merged; until then, run the Ceph suites locally.
+  Local runs are green (2026-11-26, 2026-12-02): dispatch the workflow after the merge, before
+  tagging `v1.0.0-RC.1`.
+- [ ] Gate 7 (required for `1.0.0`, not for the release candidates): run the external profile
+  against real Spaces, in both addressing styles:
   ```
   export S3_ENDPOINT=https://<region>.digitaloceanspaces.com
   export S3_REGION=<region>

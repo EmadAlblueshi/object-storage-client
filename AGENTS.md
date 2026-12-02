@@ -50,8 +50,10 @@ migrated; backward compatibility is NOT a goal. Do not add code to the old packa
 revamp roadmap, phases and recorded decisions. Follow it; when it and this file disagree, ask.
 
 **Releases:** nothing is published until the gates in the "1.0.0 release gates" section of
-[`docs/REVAMP_PLAN.md`](docs/REVAMP_PLAN.md) pass. The next version is `1.0.0-RC1`, then `1.0.0`.
-Only the owner relaxes or drops a gate. After `1.0.0-RC1`, any public API change means a new RC.
+[`docs/REVAMP_PLAN.md`](docs/REVAMP_PLAN.md) pass. Release candidates are versioned `1.0.0-RC.N`
+and tagged `v1.0.0-RC.N` (owner decision, 2026-12-02): `1.0.0-RC.1` on Vert.x 5.2.3, `1.0.0-RC.2`
+after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gate. After
+`1.0.0-RC.1`, any public API change means a new RC.
 
 ## Tech stack
 - Maven, single module.
@@ -610,6 +612,9 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC1`, any public API change
 - Docs and javadoc never quote commit hashes from the `revamping` branch: they change if the
   branch is rewritten. Name the commit by its subject instead. Hashes of commits on `master`
   (e.g. `b7dc1f2`) are fine.
+- Releases are tagged `v<version>` on `master`, e.g. `v1.0.0-RC.1` (owner decision, 2026-12-02).
+  Pushing a tag makes CI publish the version the pom holds at the tagged commit, so that commit
+  sets the release version (see the plan's release checklist). Only the owner tags.
 
 ## Do / Don't for AI agents
 **Do**
