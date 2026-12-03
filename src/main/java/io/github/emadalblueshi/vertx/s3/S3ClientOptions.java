@@ -52,8 +52,11 @@ public class S3ClientOptions {
    */
   public static final int DEFAULT_MAX_BUFFERED_OBJECT_SIZE = 4 * 1024 * 1024;
 
-  // Keys Vert.x writes in clear inside HttpClientOptions JSON (key/trust store passwords, proxy auth).
-  private static final Set<String> SECRET_JSON_KEYS = Set.of("password", "aliasPassword");
+  // Entries Vert.x writes in clear inside HttpClientOptions JSON: key and trust store passwords,
+  // proxy auth, key and trust stores given as bytes (value) and PEM private keys given as bytes
+  // (keyValues).
+  private static final Set<String> SECRET_JSON_KEYS =
+    Set.of("password", "aliasPassword", "value", "keyValues");
 
   private String endpoint;
   private String publicEndpoint;
@@ -206,10 +209,11 @@ public class S3ClientOptions {
 
   /**
    * JSON form for logging and inspection: it can't be used to copy options with their
-   * credentials. Credentials appear without the secret key and session token (see
-   * {@link S3Credentials#toJson()}). In the nested HTTP client options, every
-   * {@code password}/{@code aliasPassword} entry (key and trust store passwords, proxy
-   * credentials) is removed: Vert.x itself writes those in clear.
+   * credentials or TLS keys. Credentials appear without the secret key and session token (see
+   * {@link S3Credentials#toJson()}). The nested HTTP client options leave out what Vert.x itself
+   * writes in clear: every {@code password}/{@code aliasPassword} entry (key and trust store
+   * passwords, proxy credentials), key and trust stores given as bytes ({@code value}) and PEM
+   * private keys given as bytes ({@code keyValues}). Paths and certificates stay.
    */
   public JsonObject toJson() {
     JsonObject json = new JsonObject();

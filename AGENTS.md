@@ -460,9 +460,10 @@ owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API change means a
   quotes an endpoint's user info, query or fragment. Vert.x, Netty and JDK exceptions attached as
   causes are kept as they are: they describe transport failures.
 - Options `toJson()`/`toString()` never expose secrets: the secret key and session token are
-  omitted or masked. `S3ClientOptions.toJson()` also strips the `password`/`aliasPassword`
-  entries that Vert.x writes in clear inside the nested `HttpClientOptions` JSON (key and trust
-  stores, proxy auth).
+  omitted or masked. `S3ClientOptions.toJson()` also strips what Vert.x writes in clear inside the
+  nested `HttpClientOptions` JSON: the `password`/`aliasPassword` entries (key and trust stores,
+  proxy auth) and inline key material (owner decision, 2026-12-03), i.e. key and trust store bytes
+  (`value`) and PEM private keys (`keyValues`).
 - No default credentials; fail fast when they are missing.
 - **Credentials are static** (owner decision, 2026-11-21, audit A3):
   `S3ClientOptions.setCredentials(S3Credentials)` is the only way to configure them, and it is

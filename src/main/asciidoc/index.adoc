@@ -94,8 +94,10 @@ The client copies the credentials when it is created. To use other keys, create 
 close the old one.
 
 The secret key and session token are read from JSON, but never appear in `toJson()` or
-`toString()` of the options: `toJson()` is for logging and inspection, not for copying options
-with their credentials.
+`toString()` of the options. `toJson()` also leaves out the transport secrets the
+`HttpClientOptions` JSON holds in clear: key store, trust store and proxy passwords, and key and
+trust stores or PEM private keys given as bytes. `toJson()` is for logging and inspection, not for
+copying options with their credentials or keys.
 
 == Contexts and threading
 
