@@ -1056,14 +1056,16 @@ part uploads. Design decisions (owner, 2026-11-22):
   (small objects among some 400 MB/s of allocation are rarely sampled): two
   `jcmd <pid> GC.class_histogram` snapshots a few minutes apart did.
 
-  With the recording, surefire warns "Corrupted channel by directly writing to native stream in
-  forked JVM 1" and writes a `.dumpstream` file to `target/surefire-reports`. That's expected and
-  harmless (checked in `1.0.0-RC.1`'s gate run): the file holds the three lines the JVM logs when
-  the recording starts (`[jfr,startup] Started recording 1.`, an empty one, and
-  `Use jcmd <pid> JFR.dump name=1 to copy recording data to file.`). The JVM's unified logging
-  writes them straight to the test JVM's standard output, which surefire uses as its channel to
-  Maven, so surefire can't decode them; the test results are unaffected. What the recording logs at
-  exit is off by default. A dumpstream that holds anything else is worth reading.
+  The command turns off the JVM's start-up message for the recording (`-Xlog:jfr+startup=off`,
+  owner decision, 2026-12-03). The JVM's unified logging writes that message
+  (`[jfr,startup] Started recording 1.`, an empty line, and
+  `Use jcmd <pid> JFR.dump name=1 to copy recording data to file.`) straight to the test JVM's
+  standard output, which surefire uses as its channel to Maven. Surefire can't decode it, so it
+  warns "Corrupted channel by directly writing to native stream in forked JVM 1" and writes a
+  `.dumpstream` file to `target/surefire-reports`. That happened in `1.0.0-RC.1`'s gate run, which
+  used the command without the flag: harmless, and the test results were unaffected. With the flag
+  the recording is still written, and what it logs at exit is off by default, so a dumpstream now
+  means something else wrote to that stream: read it.
 - **Findings:**
   1. **The JDK's TLS 1.3 client retains resumed sessions softly.** The first 15-minute validation
      passed, but the live heap rose at every checkpoint, about 0.2 MiB a minute, which would fail

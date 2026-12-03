@@ -166,9 +166,12 @@ after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gat
   to start. The report goes to `target/soak` (`report.md`, `checkpoints.csv`, `samples.csv`): copy
   it before `mvn clean`.
 - Soak with a Java Flight Recording, so a failed run can be diagnosed without running it again
-  blind: use `-DargLine="-Xmx512m -XX:SoftRefLRUPolicyMSPerMB=0 -XX:StartFlightRecording=filename=target/soak.jfr,settings=default,memory-leaks=gc-roots,jdk.GCPhaseParallel#enabled=false,maxage=10h,maxsize=2g,dumponexit=true -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=target"`
+  blind: use `-DargLine="-Xmx512m -XX:SoftRefLRUPolicyMSPerMB=0 -XX:StartFlightRecording=filename=target/soak.jfr,settings=default,memory-leaks=gc-roots,jdk.GCPhaseParallel#enabled=false,maxage=10h,maxsize=2g,dumponexit=true -Xlog:jfr+startup=off -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=target"`
   (JDK 17+). `-DargLine` reaches the forked test JVM, followed by the module reads the pom adds
   (see "Build tooling policy"); `MAVEN_OPTS` only reaches Maven's own JVM, not the tests.
+  `-Xlog:jfr+startup=off` keeps the JVM's start-up message for the recording off the test JVM's
+  standard output, which surefire reads its events from: without it, surefire warns "Corrupted
+  channel by directly writing to native stream" and writes a `.dumpstream` file (harmless).
   `memory-leaks=gc-roots` records stack traces and paths to GC roots for sampled objects still
   alive at exit; `jdk.GCPhaseParallel` is off because it alone would fill most of the recording.
   With the 512 MiB heap the recording still grows about 5 MB per minute of load (mostly GC

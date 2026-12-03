@@ -1,0 +1,38 @@
+name: Release dry run
+# The release job of ci.yml with the real secrets, signing included, but nothing is uploaded
+# (central-publishing-maven-plugin's skipUpload). Dispatch it on master before tagging a release.
+# On a -SNAPSHOT version it signs and stages the artifacts, but makes no bundle.
+# GitHub shows the "Run workflow" button once this file is on the default branch.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  DryRun:
+    name: Sign and bundle without uploading (JDK 11)
+    if: ${{ github.repository_owner == 'EmadAlblueshi' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Install JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '11'
+          server-id: central
+          server-username-env-var: SONATYPE_NEXUS_USERNAME
+          server-password-env-var: SONATYPE_NEXUS_PASSWORD
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          gpg-passphrase-env-var: MAVEN_GPG_PASSPHRASE
+      - name: Maven deploy without upload
+        run: mvn -B deploy -DskipTests -Prelease -DskipUpload=true
+        env:
+          SONATYPE_NEXUS_USERNAME: ${{ secrets.SONATYPE_NEXUS_USERNAME }}
+          SONATYPE_NEXUS_PASSWORD: ${{ secrets.SONATYPE_NEXUS_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+      - name: Verify the signatures
+        run: |
+          signatures=$(find target/central-staging target/central-deferred -name '*.asc' | sort)
+          [ -n "$signatures" ] || { echo "::error::No signatures were staged."; exit 1; }
+          for signature in $signatures; do gpg --verify "$signature" "${signature%.asc}"; done
