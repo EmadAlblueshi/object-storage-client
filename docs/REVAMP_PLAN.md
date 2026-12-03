@@ -121,7 +121,7 @@ first, verified with `mvn verify`, committed by the owner, decisions recorded he
    in the commit "Send streamed upload parts as the source's own chunks" (see "Streamed-upload part
    buffer"). `1.0.0-RC.1`'s gate run is the owner's 8-hour soak of the commit "Release
    1.0.0-RC.1", which adds only the version to that code, on Vert.x 5.2.3 (owner decision,
-   2026-12-02).
+   2026-12-02). It passed on 2026-12-03 (see "Gate 5 — soak").
 7. Release `1.0.0-RC.1` once that soak passes, tagging the soaked commit, by the steps in "Phase 6 —
    release checklist".
 
@@ -1055,6 +1055,15 @@ part uploads. Design decisions (owner, 2026-11-22):
   `OutOfMemoryError`. The old-object samples didn't catch the slow growth in the first finding
   (small objects among some 400 MB/s of allocation are rarely sampled): two
   `jcmd <pid> GC.class_histogram` snapshots a few minutes apart did.
+
+  With the recording, surefire warns "Corrupted channel by directly writing to native stream in
+  forked JVM 1" and writes a `.dumpstream` file to `target/surefire-reports`. That's expected and
+  harmless (checked in `1.0.0-RC.1`'s gate run): the file holds the three lines the JVM logs when
+  the recording starts (`[jfr,startup] Started recording 1.`, an empty one, and
+  `Use jcmd <pid> JFR.dump name=1 to copy recording data to file.`). The JVM's unified logging
+  writes them straight to the test JVM's standard output, which surefire uses as its channel to
+  Maven, so surefire can't decode them; the test results are unaffected. What the recording logs at
+  exit is off by default. A dumpstream that holds anything else is worth reading.
 - **Findings:**
   1. **The JDK's TLS 1.3 client retains resumed sessions softly.** The first 15-minute validation
      passed, but the live heap rose at every checkpoint, about 0.2 MiB a minute, which would fail
@@ -1145,8 +1154,36 @@ part uploads. Design decisions (owner, 2026-11-22):
     8 KiB chunk), not the pool, server or client. RSS growth is memory glibc keeps after the JVM
     frees it, levelling off (+92 → +1.8 MiB/h); JVM-tracked memory stays flat (NMT). The JVM's
     direct-buffer counter reads 0 on JDK 25: Netty 4.2 allocates through `java.lang.foreign`.
-- **`1.0.0-RC.1`'s gate run:** the owner's 8-hour soak of the commit "Release 1.0.0-RC.1" (Vert.x
-  5.2.3, with the part-buffer fix): pending.
+- **`1.0.0-RC.1`'s gate run: passed** (2026-12-02 22:46 to 2026-12-03 06:46 UTC): the owner's
+  8-hour soak of the commit "Release 1.0.0-RC.1" (Vert.x 5.2.3, with the part-buffer fix), which
+  meets gate 5 for `1.0.0-RC.1`.
+  - Vert.x 5.2.3, Netty 4.2.20.Final, Temurin 25.0.5.1+2; Silo `RELEASE.2026-11-12T00-00-00Z`,
+    ready after 5 min 5 s; 20 cores, 125 GiB. The documented command with the recording. Its
+    compiled classes match a fresh build of that commit byte for byte.
+  - 3,103,965 operations, none with an unexpected outcome; 46 checkpoints judged after 30 minutes
+    of warm-up, no violation. Every limit held, rechecked from `checkpoints.csv` and
+    `samples.csv`:
+    - live heap 51.5 to 51.8 MiB (+0.3 MiB, +0.0 MiB/h), at most 0.3 MiB above the baseline at any
+      checkpoint;
+    - Netty direct memory 27.1 MiB and JVM direct buffers 0.0 MiB, flat;
+    - threads 66 and other open files 163 at every checkpoint;
+    - at most 17 sockets under load and 15 connections at a checkpoint (the pools hold 28);
+    - nothing waiting or in flight at any checkpoint; no `CLOSE_WAIT`, open upload or leftover
+      object; nothing left after closing; no leak report.
+  - Latency: p99 at most 312 ms, and max at most 765 ms, for every operation but the streamed
+    download (p50 19 ms, p99 4,194 ms, max 5,132 ms), the slow consumer explained in the baseline.
+  - Resident memory: 748 MiB at the first checkpoint, 829 MiB at the last, levelling off as in the
+    baseline. The peak was 896 MiB in the recording's 1-second samples (889 MiB at the 99th
+    percentile of the per-minute peaks), against 969 and 931 MiB in the baseline: within the
+    README's sizing.
+  - The part-buffer fix shows in the recording: `StreamingUpload` accounted for 0.13% of the
+    sampled allocation (8.0% in the baseline). Over the part of the run the baseline's recording
+    kept, there were 23 collections a second instead of 49, 34% of them started by humongous
+    allocations instead of 77%, and 2.5% of the time went to GC pauses instead of 5.7%. The longest
+    pause was 7.1 ms under load and 20 ms in the checkpoints' full collections.
+  - The recording (1.5 GiB, under the 2 GiB cap) kept the whole run. The owner archived the
+    report, the recording and surefire's dumpstream. Surefire's "Corrupted channel" warning came
+    from the recording's start-up message (see "Java Flight Recording").
 
 ### Streamed-upload part buffer (owner decisions, 2026-12-02)
 - **Finding** (the pre-bump baseline's recording):
