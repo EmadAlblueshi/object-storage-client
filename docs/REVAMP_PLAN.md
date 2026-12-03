@@ -963,10 +963,12 @@ part uploads. Design decisions (owner, 2026-11-22):
 - Environment: `quay.io/ceph/ceph:v20.2.5`, Docker 29.10.0, Temurin 21.0.9 and 11.0.33.
 - Green locally again on 2026-12-02, with the streamed-upload part-buffer fix: 220 tests on JDK 21,
   on the code `1.0.0-RC.1` was released with.
-- The `Ceph RGW` workflow runs from the default branch only, so it couldn't run before `revamping`
-  was merged (2026-12-03). It hadn't run when `v1.0.0-RC.1` was tagged the same day, so gate 6 for
-  `1.0.0-RC.1` rests on the local run above. The workflow must pass on `master` before
-  `v1.0.0-RC.2` is tagged (release checklist, step 4).
+- GitHub offers the `Ceph RGW` workflow for dispatch only once it is on the default branch, so it
+  couldn't run before `revamping` was merged (2026-12-03). It hadn't run when `v1.0.0-RC.1` was
+  tagged the same day, so gate 6 for `1.0.0-RC.1` rests on the local run above. The workflow must
+  pass on `master` before `v1.0.0-RC.2` is tagged (release checklist, step 4).
+- The workflow's first run, `Ceph RGW` #1, passed on 2026-12-03. It was dispatched on `master`, at
+  the commit "Leave inline TLS key material out of S3ClientOptions.toJson()", after `1.0.0-RC.1`.
 
 ### Gate 5 — soak (owner decisions, 2026-11-26)
 - **Design**, approved as is:
@@ -1392,6 +1394,15 @@ the concrete steps.
     the CI changes the owner asked for (releases from `v*` tags only, the tag checked against the
     pom's version, `actions/checkout@v7` and `actions/setup-java@v6`, job names without "OSSRH",
     the `Release dry run` workflow).
+  - On 2026-12-03, with step 7 and the two commits after it on `master`, all three workflows passed
+    on its tip, the commit "Leave inline TLS key material out of S3ClientOptions.toJson()":
+    - CI #190, on the push: the tests on JDK 11 and 21, and the deploy of `1.0.0-SNAPSHOT` to the
+      Central Portal's snapshot repository.
+    - `Release dry run` #1, dispatched: it signed `1.0.0-SNAPSHOT` with the real key and verified
+      every staged signature. The version is a snapshot, so it made no bundle.
+    - `Ceph RGW` #1, dispatched: the workflow's first run, the suites on JDK 21.
+  - Signing and the snapshot deploy are thus proven with `actions/setup-java@v6`, which leaves the
+    GPG passphrase out of `settings.xml`: maven-gpg-plugin reads `MAVEN_GPG_PASSPHRASE` itself.
 - [ ] Release `1.0.0-RC.2` after the Vert.x 5.2.4 bump and its own 8-hour soak (gate 5), by steps 2
   to 7 above.
 - [ ] Publish the generated manual (e.g. GitHub Pages, from `mvn -DskipTests package site`) and
@@ -1399,7 +1410,8 @@ the concrete steps.
 - [x] Gate 6 for `1.0.0-RC.1`: the Ceph suites green locally (2026-11-26, and 2026-12-02 on its
   code), which the gate allows; the `Ceph RGW` workflow hadn't run yet.
 - [ ] Gate 6 for `1.0.0-RC.2` (required for each release candidate): the `Ceph RGW` workflow is
-  green on `master`. It has never run: dispatch it before tagging `v1.0.0-RC.2` (step 4).
+  green on `master`. Its first run (#1) passed on 2026-12-03, on the commits after `1.0.0-RC.1`;
+  dispatch it again on the release commit before tagging `v1.0.0-RC.2` (step 4).
 - [ ] Gate 7 (required for `1.0.0`, not for the release candidates): run the external profile
   against real Spaces, in both addressing styles:
   ```
