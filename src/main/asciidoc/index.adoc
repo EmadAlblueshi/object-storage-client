@@ -93,8 +93,9 @@ configuration:
 The client copies the credentials when it is created. To use other keys, create a new client and
 close the old one.
 
-Secrets are read from JSON, but never appear in `toJson()` or `toString()` of the options:
-`toJson()` is for logging and inspection, not for copying options with their credentials.
+The secret key and session token are read from JSON, but never appear in `toJson()` or
+`toString()` of the options: `toJson()` is for logging and inspection, not for copying options
+with their credentials.
 
 == Contexts and threading
 
@@ -202,24 +203,26 @@ while the next fills. A stream is limited to 10,000 parts (78 GiB); use `putFile
 If the arguments are invalid, the stream isn't read and stays paused, so answer the request in
 `onFailure`.
 
-IMPORTANT: A streamed upload keeps the stream's buffers, without copying them, until they are sent:
-at most two parts (16 MiB), about 8 MiB while the server keeps up. Size your memory for the
-streamed uploads you run at once: 50 concurrent uploads need up to 800 MiB. The stream must not
-change a buffer after emitting it. `putFile` needs only a few chunks per upload; prefer it when the
-data is already in a file.
+IMPORTANT: A streamed upload keeps the stream's buffers until they are sent, copying only runs of
+chunks under 4 KiB: up to about 16 MiB (two 8 MiB parts), about 8 MiB while the server keeps up.
+Size your memory for the streamed uploads you run at once: 50 concurrent uploads need up to about
+800 MiB. The stream must not change a buffer after emitting it. `putFile` needs only a few chunks
+per upload; prefer it when the data is already in a file.
 
 Both forms send the ETag of the object, or of the multipart upload (`"…-N"`), as the result. If
 anything fails (the stream, the file, a part, the completion) or the client is closed during the
 upload, the multipart upload is aborted, so no parts are left behind, and the future fails with the
-original cause. Over plain HTTP each part is signed with its SHA-256: streamed parts are hashed as
-they arrive, and file parts are read twice, once to hash them. Over HTTPS nothing is hashed
-(`UNSIGNED-PAYLOAD`).
+original cause: the stream's own exception if the stream failed. An upload already completing when
+the client is closed finishes. Over plain HTTP each part is signed with its SHA-256: streamed parts
+are hashed as they arrive, and file parts are read twice, once to hash them. Over HTTPS nothing is
+hashed (`UNSIGNED-PAYLOAD`).
 
 === Downloading small objects
 
 `getObject` buffers the whole object in memory, so it is for *small objects only*. An object larger
 than `S3ClientOptions.maxBufferedObjectSize` (default 4 MiB) fails with an `S3ClientException`
-pointing to `getObjectStream`, without its body being read.
+pointing to `getObjectStream`: before any of its body is read when the server announces its size,
+otherwise as soon as the limit is crossed.
 
 [source,$lang]
 ----
@@ -341,13 +344,13 @@ Get a presigner from a client, or create one without a `Vertx` instance:
 {@link examples.Examples#createPresigner}
 ----
 
-A presigner uses the endpoint, region, addressing style and credentials of its options, and ignores
-the transport settings. It holds no resources, is thread-safe, and keeps working after the client is
-closed.
+A presigner uses the endpoint, region, addressing style and credentials of its options; the
+transport settings are only validated, as for the client. It holds no resources, is thread-safe, and
+keeps working after the client is closed.
 
 The expiry is an amount and a `TimeUnit`, or a `Duration` in Java: positive, a whole number of
-seconds, and at most 7 days. Invalid arguments throw `IllegalArgumentException`; bucket names and
-keys follow the same rules as for the client.
+seconds, and at most 7 days. Invalid arguments throw `IllegalArgumentException`, `null` ones
+`NullPointerException`; bucket names and keys follow the same rules as for the client.
 
 === Public endpoint
 

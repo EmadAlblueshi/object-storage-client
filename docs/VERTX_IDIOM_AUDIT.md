@@ -17,21 +17,23 @@ official Vert.x client, with nothing AWS-SDK-flavoured. This audit is release ga
   audited.
 
 ## Owner decisions (2026-11-21)
-Where a decision differs from the recommendation in the item below, the decision wins.
+Where a decision differs from the recommendation in the item below, the decision wins. The
+decisions are A1–A6; they were R1–R6 until 2026-12-03, renamed so they can't clash with the core
+principles R1–R4 (owner decisions, 2026-12-02 and 2026-12-03).
 
 | # | Decision | Differs from the recommendation? |
 |---|---|---|
-| R1 | `@VertxGen` on `S3Client` and `S3ObjectStream`; `@CacheReturn` on `metadata()`; explicit `@Fluent` on the `ReadStream` overrides; codegen `@Nullable` on the `putObject` ETag (`Future<@Nullable String>`) and on the nullable options parameters of `putObject` and `listObjects`. | No |
-| R2 | `S3Exception extends VertxException`. `S3ServiceException` is created without a stack trace; `S3ClientException` keeps its stack trace. | No |
-| R3 | Credentials are **static only**, set on the options with `setCredentials(S3Credentials)`: the single way to configure them, and fully JSON (`new S3ClientOptions(config.getJsonObject("s3"))`). `S3CredentialsProvider` and the `credentialsProvider` options field are deleted. **No `Supplier` overload**: rotation can be added later as an overload if the owner asks; to change keys, create a new client. The presigner uses the options' static credentials. | **Yes**: the recommendation was a `create(vertx, options, Supplier<S3Credentials>)` overload. |
-| R4 | Phase 3 presigner: returns `String`, `Clock` only as an impl test hook, all signatures codegen-legal (no `Instant`/`Duration`/`URI`/`Clock` in `@VertxGen` method signatures). Expiry (revised 2026-11-21, replacing "`long` seconds"): `long expiry, TimeUnit unit`, plus Java-only `Duration` overloads with `@GenIgnore(GenIgnore.PERMITTED_TYPE)`; both validated (positive, whole seconds, at most 7 days). See "Phase 3 — presigner API" in the plan. | Yes, partly: no `@GenIgnore` `URI` variant; the expiry takes a `TimeUnit` and a Java-only `Duration` overload instead of plain seconds |
-| R5 | Manual: `send(stream)` + `Content-Length` + cancel on failure for HTTP responses; open the file before getting the stream; Maven/Gradle dependency block; fold the AWS SDK section into a NOTE; drop the WARNING banner at RC1. Also document that Mutiny `Multi` / `MultiHelper.toMulti` cancellation resumes rather than cancels, and recommend calling `cancel()` explicitly. | Adds the Mutiny note |
-| R6 | Rename `metadata` → `userMetadata` in `S3ObjectMetadata` and `S3PutObjectOptions`. It stays `Map<String, String>` (JSON- and codegen-friendly; S3 metadata is single-valued, so no `MultiMap`). `S3PutObjectOptions` gets a fluent `putUserMetadata(String name, String value)` (adds or replaces one entry, same validation and case-insensitive duplicate handling) next to `setUserMetadata(Map)`. Codegen must not treat it as a JSON adder (`@GenIgnore` if needed). `S3ObjectMetadata.getUserMetadata()` stays an unmodifiable map with lowercase keys. | Adds `putUserMetadata` |
+| A1 | `@VertxGen` on `S3Client` and `S3ObjectStream`; `@CacheReturn` on `metadata()`; explicit `@Fluent` on the `ReadStream` overrides; codegen `@Nullable` on the `putObject` ETag (`Future<@Nullable String>`) and on the nullable options parameters of `putObject` and `listObjects`. | No |
+| A2 | `S3Exception extends VertxException`. `S3ServiceException` is created without a stack trace; `S3ClientException` keeps its stack trace. | No |
+| A3 | Credentials are **static only**, set on the options with `setCredentials(S3Credentials)`: the single way to configure them, and fully JSON (`new S3ClientOptions(config.getJsonObject("s3"))`). `S3CredentialsProvider` and the `credentialsProvider` options field are deleted. **No `Supplier` overload**: rotation can be added later as an overload if the owner asks; to change keys, create a new client. The presigner uses the options' static credentials. | **Yes**: the recommendation was a `create(vertx, options, Supplier<S3Credentials>)` overload. |
+| A4 | Phase 3 presigner: returns `String`, `Clock` only as an impl test hook, all signatures codegen-legal (no `Instant`/`Duration`/`URI`/`Clock` in `@VertxGen` method signatures). Expiry (revised 2026-11-21, replacing "`long` seconds"): `long expiry, TimeUnit unit`, plus Java-only `Duration` overloads with `@GenIgnore(GenIgnore.PERMITTED_TYPE)`; both validated (positive, whole seconds, at most 7 days). See "Phase 3 — presigner API" in the plan. | Yes, partly: no `@GenIgnore` `URI` variant; the expiry takes a `TimeUnit` and a Java-only `Duration` overload instead of plain seconds |
+| A5 | Manual: `send(stream)` + `Content-Length` + cancel on failure for HTTP responses; open the file before getting the stream; Maven/Gradle dependency block; fold the AWS SDK section into a NOTE; drop the WARNING banner at `1.0.0-RC.1`. Also document that Mutiny `Multi` / `MultiHelper.toMulti` cancellation resumes rather than cancels, and recommend calling `cancel()` explicitly. | Adds the Mutiny note |
+| A6 | Rename `metadata` → `userMetadata` in `S3ObjectMetadata` and `S3PutObjectOptions`. It stays `Map<String, String>` (JSON- and codegen-friendly; S3 metadata is single-valued, so no `MultiMap`). `S3PutObjectOptions` gets a fluent `putUserMetadata(String name, String value)` (adds or replaces one entry, same validation and case-insensitive duplicate handling) next to `setUserMetadata(Map)`. Codegen must not treat it as a JSON adder (`@GenIgnore` if needed). `S3ObjectMetadata.getUserMetadata()` stays an unmodifiable map with lowercase keys. | Adds `putUserMetadata` |
 
 **Not done:** a builder type, `createShared`, Mutiny or Kotlin artifacts, unwrapping transport
 exceptions.
 
-**Order:** separate commits, each reviewed diff first: R1 + R2, then R3 + R6, then R5, then R4.
+**Order:** separate commits, each reviewed diff first: A1 + A2, then A3 + A6, then A5, then A4.
 
 ---
 
@@ -49,7 +51,7 @@ exceptions.
   - `S3CredentialsProvider` (our own functional interface) as a parameter. It only appears inside
     the options class, marked `@GenIgnore`, so nothing breaks today. `Supplier<S3Credentials>` and
     `Supplier<Future<S3Credentials>>` are legal.
-  - `java.net.URI`, `Duration`, `Clock`, `Instant`. That matters for the Phase 3 presigner (R4).
+  - `java.net.URI`, `Duration`, `Clock`, `Instant`. That matters for the Phase 3 presigner (A4).
   - `Map<String, String>` and `List<String>` are legal.
 - **Recommendation:** add `@VertxGen` to both interfaces. It's the official look, and it turns
   the codegen checker into a compile-time guard that keeps the API inside the Vert.x vocabulary.
@@ -98,7 +100,7 @@ exceptions.
     `connectingTo(Supplier<Future<SqlConnectOptions>>)`, redis's
     `createStandaloneClient(vertx, options, Supplier<Future<…>>)`
     (`vertx-redis-client/.../Redis.java:93`).
-  - **Recommendation:** see item 4. **Decided:** R3.
+  - **Recommendation:** see item 4. **Decided:** A3.
 - **Exception 2, `toJson()` omits secrets:**
   - **Ours:** a JSON round trip loses the secret key and session token. Loading from JSON config
     works: the `S3Credentials(JsonObject)` constructor reads them.
@@ -119,7 +121,7 @@ exceptions.
 - **Recommendation:** keep `create`, no builder type. Move the provider out of the options as an
   overload, redis-style: `create(Vertx, S3ClientOptions, Supplier<S3Credentials>)`, and delete
   `S3CredentialsProvider`.
-- **Decided (R3):** static credentials only, no overload for now.
+- **Decided (A3):** static credentials only, no overload for now.
 - **Shared pools:** should already work by setting `setShared(true)`/`setName(...)` on the
   composed `HttpClientOptions` (`vertx-core/.../http/HttpClientOptions.java:1100,1117`), because
   the transport calls `vertx.createHttpClient(options, poolOptions)`. Untested, so no
@@ -133,7 +135,7 @@ exceptions.
   `vertx-core/.../http/HttpClosedException.java:31`): on an event loop it is noise and
   allocation under load.
 - **Ours:** `S3Exception extends RuntimeException`; every error captures a stack trace.
-- **Recommendation (R2):** `S3Exception extends VertxException`; `S3ServiceException` without a
+- **Recommendation (A2):** `S3Exception extends VertxException`; `S3ServiceException` without a
   stack trace (its request id is the useful handle); `S3ClientException` keeps it (a validation
   failure's trace points at the caller). Existing `catch (RuntimeException)` code keeps working.
 - **Naming:** the service-vs-client split mirrors pg (`PgException` vs other failures). The names
@@ -165,7 +167,7 @@ The program creates a client from JSON config, uploads, lists a prefix, streams 
      release the connection in the end; it's parity with core's `HttpClientResponse`, but costly.
      - Fix: `resp.send(stream).onFailure(e -> stream.cancel())`, with `Content-Length` set from
        `metadata()` when it is known (`>= 0`).
-     - **Correction (2026-11-21, found while applying R5):** that fix is incomplete. Vert.x's pipe
+     - **Correction (2026-11-21, found while applying A5):** that fix is incomplete. Vert.x's pipe
        registers no handler on the destination (`PipeImpl` constructor and `to()`), so `send`
        fails only when a write fails. While S3 sends data, the next write to the closed
        connection fails, and the cancel then stops the drain. While no data arrives, `send`
@@ -174,7 +176,7 @@ The program creates a client from JSON config, uploads, lists a prefix, streams 
        the rest of the object proves it, and fails (times out) without the close handler.
      - The manual's example has neither, and uses `pipeTo` where `HttpServerResponse.send(ReadStream)`
        is the Vert.x 5 idiom. Its file example opens the file after getting the stream, which
-       forces a cancel when the open fails; opening the file first avoids that. Docs fix (R5).
+       forces a cancel when the open fails; opening the file first avoids that. Docs fix (A5).
   2. **Consume or cancel, even on error paths:** the same contract as core's
      `HttpClientResponse`. Parity, not a deviation.
   3. **Paging** needs a recursive `compose`. Acceptable without a helper.
@@ -191,7 +193,7 @@ The program creates a client from JSON config, uploads, lists a prefix, streams 
     `HttpServerResponse`), and the core `Buffer` is mixed with Mutiny's wrapped `Buffer`;
   - cancelling a `Multi` from `MultiHelper.toMulti(stream)` detaches the handlers and **resumes**
     the stream (`vertx-mutiny-runtime/.../MultiReadStream.java:38-48`, `release()`), so it also
-    downloads the rest instead of calling `cancel()`. Users must call `cancel()` themselves (R5).
+    downloads the rest instead of calling `cancel()`. Users must call `cancel()` themselves (A5).
   - With `@VertxGen`, anyone can generate wrappers (`Uni` methods, `…AndAwait`,
     `S3ObjectStream.toMulti()`). Shipping a Mutiny artifact ourselves isn't needed for 1.0.
 
@@ -201,25 +203,25 @@ The program creates a client from JSON config, uploads, lists a prefix, streams 
 - **`cancel()`** aborts and closes the connection, like `HttpClientRequest.cancel()` and
   `HttpServerResponse.cancel()`, rather than closing gracefully like `RowStream.close()`. Keep it.
 - **`S3ObjectMetadata.getMetadata()`** reads as "metadata of the metadata". Suggest
-  `userMetadata` there and in `S3PutObjectOptions`; cheap now, impossible after RC1. **Decided:**
-  R6.
+  `userMetadata` there and in `S3PutObjectOptions`; cheap now, impossible after `1.0.0-RC.1`.
+  **Decided:** A6.
 - **The manual vs the official ones:**
   - the title matches mail's style ("= Vert.x Mail client");
   - every official manual opens with a Maven/Gradle dependency block; ours has none;
   - "Using it next to the AWS SDK" is its own section; better as a single NOTE;
   - the "differs from the AWS SDK default" addressing note can stay as a short note;
-  - the "being rewritten" WARNING goes at RC1;
+  - the "being rewritten" WARNING goes at `1.0.0-RC.1`;
   - keep "Contexts and threading": official manuals don't have it, but it's our selling point.
 - **README:** still titled "Object Storage Client". Gate 3 covers it.
 
 ## Recommendations by cost (as proposed)
 | # | Change | Cost |
 |---|---|---|
-| R1 | `@VertxGen` on `S3Client` and `S3ObjectStream`, plus `@CacheReturn`, explicit `@Fluent`, 3× `@Nullable` | Trivial; compiled in the prototype |
-| R2 | `S3Exception extends VertxException`; no stack trace on service errors | Small |
-| R3 | `create(vertx, options, Supplier<S3Credentials>)`; delete `S3CredentialsProvider` and the options field | Small to medium; API change |
-| R4 | Phase 3 presigner: `String` instead of `URI` (or a `@GenIgnore` `URI` variant), expiry in seconds, `Clock` only as `@GenIgnore` or an impl test hook | Design note |
-| R5 | Docs: `send(stream)` + `Content-Length` + cancel on failure, open the file first, dependency block, AWS section as a note | Docs |
-| R6 | Optional: rename `metadata` to `userMetadata` | Small; API change |
+| A1 | `@VertxGen` on `S3Client` and `S3ObjectStream`, plus `@CacheReturn`, explicit `@Fluent`, 3× `@Nullable` | Trivial; compiled in the prototype |
+| A2 | `S3Exception extends VertxException`; no stack trace on service errors | Small |
+| A3 | `create(vertx, options, Supplier<S3Credentials>)`; delete `S3CredentialsProvider` and the options field | Small to medium; API change |
+| A4 | Phase 3 presigner: `String` instead of `URI` (or a `@GenIgnore` `URI` variant), expiry in seconds, `Clock` only as `@GenIgnore` or an impl test hook | Design note |
+| A5 | Docs: `send(stream)` + `Content-Length` + cancel on failure, open the file first, dependency block, AWS section as a note | Docs |
+| A6 | Optional: rename `metadata` to `userMetadata` | Small; API change |
 
 See "Owner decisions" at the top for what was decided.

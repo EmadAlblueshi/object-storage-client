@@ -1,7 +1,8 @@
 name: Ceph RGW
 # The shared suites against the opt-in Ceph RGW backend (quay.io/ceph/ceph, single-node RADOS),
 # the S3 gateway DigitalOcean Spaces is built on. Not on every push: on demand and weekly.
-# GitHub runs scheduled and manually dispatched workflows from the default branch.
+# GitHub runs the schedule on the default branch, and shows the "Run workflow" button once this
+# file is there.
 on:
   workflow_dispatch:
   schedule:

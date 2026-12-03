@@ -98,7 +98,7 @@ class S3SignatureV4SiloTest {
   @Test
   void unsortedMultiParameterQueryIsAccepted(Vertx vertx, VertxTestContext testContext) {
     String bucket = "/" + bucketName("query");
-    // Deliberately unsorted, with values needing encoding; b7dc1f2 signed them in insertion order.
+    // Deliberately unsorted, with values needing encoding; the original signer didn't sort them.
     List<Map.Entry<String, String>> query = List.of(
       Map.entry("prefix", "dir/a b"), Map.entry("max-keys", "10"),
       Map.entry("list-type", "2"), Map.entry("encoding-type", "url"));

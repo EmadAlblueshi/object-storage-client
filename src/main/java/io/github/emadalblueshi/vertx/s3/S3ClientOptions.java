@@ -16,20 +16,20 @@ import io.vertx.core.json.JsonObject;
  * The {@linkplain #setEndpoint endpoint} URI is the single source of scheme, host and port.
  * {@link HttpClientOptions} and {@link PoolOptions} are <em>composed</em>, not inherited, and
  * carry transport settings only (TLS trust, timeouts, keep-alive, pool sizes). Their default
- * host, default port and {@code ssl} flag are derived from the endpoint, so a conflicting value
- * there is rejected when the client is created.
+ * host, default port and {@code ssl} flag are derived from the endpoint, so they must be left at
+ * their defaults: any other value is rejected when the client is created.
  * <p>
  * Credentials are static, set with {@link #setCredentials(S3Credentials)}, and can come from JSON
- * like every other option, e.g. {@code new S3ClientOptions(config.getJsonObject("s3"))}. Secrets
- * are read from JSON but never written by {@link #toJson()}. The client copies them when it is
- * created; to use other keys, create a new client. Required values (endpoint, region,
- * credentials) are validated by {@code S3Client.create}, which throws
- * {@link IllegalArgumentException} for invalid options.
+ * like every other option, e.g. {@code new S3ClientOptions(config.getJsonObject("s3"))}. The
+ * secret key and session token are read from JSON but never written by {@link #toJson()}. The
+ * client copies the credentials when it is created; to use other keys, create a new client.
+ * Required values (endpoint, region, credentials) are validated by {@code S3Client.create}, which
+ * throws {@link IllegalArgumentException} for invalid options.
  * <p>
  * The same options configure the {@link S3Presigner} ({@link S3Client#presigner()} or
  * {@link S3Presigner#create(S3ClientOptions)}): it uses the endpoint, or the
  * {@linkplain #setPublicEndpoint public endpoint} when set, the region, the addressing style and
- * the credentials, and ignores the transport settings.
+ * the credentials; the transport settings are only validated, as for the client.
  * <p>
  * Payload signing is not configurable: the endpoint scheme decides. Over HTTPS, payloads are sent
  * as {@code UNSIGNED-PAYLOAD} (TLS protects them); over plain HTTP, they are always signed.
@@ -161,8 +161,8 @@ public class S3ClientOptions {
 
   /**
    * The largest object {@code getObject} buffers in memory, in bytes. A larger object fails
-   * with an {@link S3ClientException} pointing to {@code getObjectStream}, without its body being
-   * read.
+   * with an {@link S3ClientException} pointing to {@code getObjectStream}: before any of its body
+   * is read when the server announces its size, otherwise as soon as the limit is crossed.
    */
   public int getMaxBufferedObjectSize() {
     return maxBufferedObjectSize;
@@ -205,8 +205,8 @@ public class S3ClientOptions {
   }
 
   /**
-   * JSON form, without secrets, for logging and inspection: it can't be used to copy options with
-   * their credentials. Credentials appear without the secret key and session token (see
+   * JSON form for logging and inspection: it can't be used to copy options with their
+   * credentials. Credentials appear without the secret key and session token (see
    * {@link S3Credentials#toJson()}). In the nested HTTP client options, every
    * {@code password}/{@code aliasPassword} entry (key and trust store passwords, proxy
    * credentials) is removed: Vert.x itself writes those in clear.
@@ -231,7 +231,7 @@ public class S3ClientOptions {
     }
   }
 
-  /** Never contains secrets. Nested HTTP and pool options are not printed. */
+  /** Never contains the secret key or session token; nested HTTP and pool options are omitted. */
   @Override
   public String toString() {
     return "S3ClientOptions{endpoint=" + endpoint

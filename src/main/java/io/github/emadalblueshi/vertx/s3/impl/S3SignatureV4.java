@@ -20,8 +20,8 @@ import java.util.TreeMap;
  * ({@link #presign}). Both share the canonical request, the string to sign and the signing-key
  * derivation and cache.
  * <p>
- * Ported from {@code objectstorage.client.s3.impl.S3SignatureV4} (commit {@code b7dc1f2}), with the audited
- * fixes:
+ * Ported from {@code objectstorage.client.s3.impl.S3SignatureV4} (the commit "Merge pull request
+ * #41 from EmadAlblueshi/maven-central"), with the audited fixes:
  * <ul>
  *   <li>The canonical query is sorted by encoded name, then encoded value, and every name and
  *   value is RFC 3986-encoded (the original kept insertion order).</li>

@@ -47,10 +47,10 @@ published before these gates pass, and the first published version is `1.0.0-RC.
 `0.5.0`). A gate is only relaxed or dropped by the owner.
 
 **Release candidates** (owner decision, 2026-12-02): versioned `1.0.0-RC.N`, tagged `v1.0.0-RC.N`.
-- `1.0.0-RC.1` is released on Vert.x 5.2.3, without waiting for 5.2.4. Its code is that of the
-  commit "Send streamed upload parts as the source's own chunks"; the release commit adds only the
-  version. The 8-hour soak runs on the release commit itself, which is tagged once the soak passes
-  (see "Phase 6 — release checklist").
+- `1.0.0-RC.1` was released on 2026-12-03, on Vert.x 5.2.3, without waiting for 5.2.4. Its code
+  is that of the commit "Send streamed upload parts as the source's own chunks"; the release commit
+  adds only the version. The 8-hour soak ran on the release commit itself, which was tagged once
+  the soak passed (see "Phase 6 — release checklist").
 - `1.0.0-RC.2` follows the Vert.x 5.2.4 bump and its own soak.
 - Maven orders the versions as intended: `1.0.0-RC.1` < `1.0.0-RC.2` < `1.0.0-RC.10` <
   `1.0.0-SNAPSHOT` < `1.0.0` (checked with Maven 3.10.2's `ComparableVersion`).
@@ -87,6 +87,9 @@ published before these gates pass, and the first published version is `1.0.0-RC.
    `S3_TEST_CEPH=true mvn test -Dtest='S3Client*CephTest,S3Client*CephTlsTest' -Dsurefire.failIfNoSpecifiedTests=false`)
    (owner decision, 2026-11-22).
 
+`1.0.0-RC.1` met gates 1 to 6 and was released on 2026-12-03 (see "Phase 6 — release checklist").
+Gate 6 rested on a local run of its code: the workflow hadn't run yet.
+
 **Gates for `1.0.0`:**
 
 7. **External profile green against real Spaces** in both addressing styles (see the Phase 6
@@ -98,7 +101,7 @@ published before these gates pass, and the first published version is `1.0.0-RC.
    `-XX:TrimNativeHeapInterval`, two ways to curb the native memory glibc keeps after the JVM
    frees it (see the pre-bump baseline in "Gate 5 — soak").
 
-**Order of the remaining work for `1.0.0-RC.1`** (owner decision, 2026-11-25). One step each: diff
+**Order of the work for `1.0.0-RC.1`** (owner decision, 2026-11-25; all done). One step each: diff
 first, verified with `mvn verify`, committed by the owner, decisions recorded here.
 1. Step 4d, the signed `Content-Length` (D6): done.
 2. The Phase 5 log-redaction audit (see "Phase 5 — log-redaction audit"): done.
@@ -110,8 +113,8 @@ first, verified with `mvn verify`, committed by the owner, decisions recorded he
    internal endpoint, the origin endpoint rather than a CDN for uploads), the migration note from
    `object-storage-client` 0.4.x, and removing the "under development" warnings (see "Gate 3 —
    docs"): done.
-5. Gate 6: the Ceph RGW suites green: green locally (see "Gate 6 — Ceph RGW suites"); the
-   workflow runs once `revamping` is merged.
+5. Gate 6: the Ceph RGW suites green: green locally, last on 2026-12-02 with the part-buffer fix
+   (see "Gate 6 — Ceph RGW suites"); the workflow hadn't run when `1.0.0-RC.1` was tagged.
 6. Gate 5, last: the 8-hour soak against Silo, on demand only, never in regular CI (buffered and
    streamed uploads and downloads, cancels, listings, errors and presigned URLs, including ones
    that sign `Content-Length`; flat memory, no leaked connections). If any code changes after the
@@ -123,7 +126,7 @@ first, verified with `mvn verify`, committed by the owner, decisions recorded he
    1.0.0-RC.1", which adds only the version to that code, on Vert.x 5.2.3 (owner decision,
    2026-12-02). It passed on 2026-12-03 (see "Gate 5 — soak").
 7. Release `1.0.0-RC.1` once that soak passes, tagging the soaked commit, by the steps in "Phase 6 —
-   release checklist".
+   release checklist": released on 2026-12-03.
 
 `1.0.0-RC.2` follows the Vert.x 5.2.4 bump and its soak. `1.0.0` then waits for gates 7 and 8.
 
@@ -133,14 +136,19 @@ first, verified with `mvn verify`, committed by the owner, decisions recorded he
 (`chunk.getBytes()`); the reused array `StreamingUpload` hashes through would avoid it. HTTP only:
 production uses HTTPS, which hashes nothing (owner decision, 2026-12-02).
 
-**Pending docs change:** when the core principles R1–R4 land in the repository, the idiom audit's
-decisions R1–R6 ([`VERTX_IDIOM_AUDIT.md`](VERTX_IDIOM_AUDIT.md)) become A1–A6 everywhere they are
-referenced, so the two numberings don't clash (owner decision, 2026-12-02).
+**Audit numbering:** the idiom audit's decisions ([`VERTX_IDIOM_AUDIT.md`](VERTX_IDIOM_AUDIT.md))
+are A1–A6. They were R1–R6 until 2026-12-03, renamed everywhere they are referenced so they can't
+clash with the core principles R1–R4 when those land in the repository (owner decisions,
+2026-12-02 and 2026-12-03).
 
 **Not needed for 1.0:** a Spaces CI job, more backends, retries, extra options.
 
 ## Context
-Total revamp of `object-storage-client` (renaming to `vertx-s3-client`), for Vert.x 5.2.x applications using S3-compatible storage (e.g. DigitalOcean Spaces, MinIO). Hard requirement: idiomatic Vert.x with strict context correctness. This step was **analysis only**. The only action after approval is writing `AGENTS.md` and `CLAUDE.md` at the repo root. Nothing is committed.
+*History (2026-11-20): the sections from "Context" to "Step 2", and from "Decision questions" to
+the end, are the first analysis, its questions and the first `AGENTS.md` draft, kept for the record.
+The rest of the plan supersedes them, and `AGENTS.md` at the repository root is current.*
+
+Total revamp of `object-storage-client` (renaming to `vertx-s3-client`), for Vert.x 5.2.x applications using S3-compatible storage (e.g. DigitalOcean Spaces, MinIO). Hard requirement: idiomatic Vert.x with strict context correctness. This step was **analysis only**. The only action after approval is writing `AGENTS.md` at the repo root. Nothing is committed.
 
 Branch check: `git branch` shows `* revamping`, so you are on the right branch.
 
@@ -405,13 +413,13 @@ In effect this is a greenfield rewrite in the new package. Delete the old packag
 
 | Phase | Goals | Concrete changes | Risks |
 |---|---|---|---|
-| **0. Groundwork** (this step) | Rules in place | AGENTS.md + CLAUDE.md | — |
+| **0. Groundwork** (this step) | Rules in place | AGENTS.md | — |
 | **1. Rename + skeleton** ⚠️BREAKING | New identity, green build | pom coordinates; delete `objectstorage` tree; new package + `module-info` + docgen-ready `package-info`; Vert.x 5.2.3 pinned; `--release 11`; JUnit 5.14.4 BOM; Testcontainers 2.0.5; codegen **and docgen** processors via `annotationProcessorPaths`; remove web-client and Jackson; `java11` surefire profile; CI: the two JDK jobs only; test TLS certificate + MinIO container; **context-test harness first** (event-loop / worker / virtual-thread verticle fixtures + `assertSameContext` helper). Everything else in build/site/docs stays as is. | Old code can't compile once web-client/Jackson are removed (see Phase 1 steps) |
 | **2. Signer + core ops** ⚠️BREAKING | Correct SigV4, idiomatic core | `S3ClientOptions` (endpoint URI, region required, pathStyle, credentials provider, payload strategy) with copy ctor + toJson/fromJson; SigV4 signer **ported** from git history and fixed (sorted/encoded query, RFC3986 path, canonical headers, no options mutation, host:port, session token), unit-tested with AWS SigV4 test-suite vectors; HttpClient transport; context-bound promises; `S3Exception` hierarchy (status, code, requestId, hostId; bodiless + non-XML handling); StAX XML; ops: list/create/head/delete bucket, put(Buffer)/get(Buffer, capped)/getObjectStream/head/delete object, ListObjectsV2, optionally CopyObject and DeleteObjects (dropped for 1.0, owner decision 2026-11-21) | Encoding edge cases; Spaces quirks |
 | **3. Presigned URLs** (own phase, right after the core client) | GET/PUT presign | Synchronous `S3Presigner` (standalone via `S3Presigner.create(options)` without `Vertx`, also exposed from the client) returning the URL as a `String`; shared SigV4 signer (query auth, `UNSIGNED-PAYLOAD`, cached signing key); separate presigner endpoint; expiry as `long` + `TimeUnit` (plus Java-only `Duration` overloads), positive, whole seconds, ≤ 604800 s; optional extra signed headers; `response-*` overrides; `X-Amz-Security-Token`; `Clock` only as an impl test hook; all signatures codegen-legal (see "Phase 3 — presigner API"); unit tests on AWS published examples; integration via plain HTTP client against Silo (including a non-default port). Presigned POST is out of scope. | Host/port mismatch, clock skew |
 | **4. Streaming uploads** | Backpressure-correct uploads | `putObject` from a `ReadStream<Buffer>` and from a file (AsyncFile): pause-before-async, payload hashing per the payload-signing policy, single PUT for small/empty bodies, multipart **internally and only when required** (part size internal, no public option), reusing the public multipart operations of step 3.6 (`impl.MultipartRequests`, the same create, complete and abort) plus an internal `uploadPart`, **AbortMultipartUpload on every failure**, file close on all paths. (`getObjectStream` moved to Phase 2 step 6.) | Hidden backpressure bugs → test empty, exact-multiple, 1-byte-over, slow-consumer, foreign-context stream |
 | **5. Hardening** (lean) | Production-ready | ~~Closing the client aborts in-flight internal multipart uploads~~ (done in Phase 4, owner decision 2026-11-22); log-redaction audit. The external backend profile stays local (the owner runs it); a CI job only if the owner asks. No retry framework and no per-operation timeout settings (non-goals). | Internal API drift on Vert.x bumps |
-| **6. Docs + release** | First release `vertx-s3-client` | README rewrite (Spaces + MinIO config, context guarantees), docgen manual (`src/main/asciidoc` + `examples`) rewritten for the new API, javadoc, CHANGELOG, Central release `1.0.0-RC1`, then `1.0.0`, as decided by the "1.0.0 release gates" section; see the Phase 6 release checklist below | — |
+| **6. Docs + release** | First release `vertx-s3-client` | README rewrite (Spaces + MinIO config, context guarantees), docgen manual (`src/main/asciidoc` + `examples`) rewritten for the new API, javadoc, the GitHub releases as release notes, Central release `1.0.0-RC.1`, then `1.0.0`, as decided by the "1.0.0 release gates" section; see the Phase 6 release checklist below | — |
 
 ---
 
@@ -426,7 +434,7 @@ In effect this is a greenfield rewrite in the new package. Delete the old packag
 8. Keep `@DataObject` plus generated JSON converters for options.
 
 ### Recorded decisions (2026-11-20, continued)
-9. **SigV4 signer: port, don't rewrite.** Port the existing signing logic from git history (`src/main/java/io/github/emadalblueshi/objectstorage/client/s3/impl/S3SignatureV4.java` and `HashUtil.java` at commit `b7dc1f2`) into the new `impl` package. Then:
+9. **SigV4 signer: port, don't rewrite.** Port the existing signing logic from git history (`src/main/java/io/github/emadalblueshi/objectstorage/client/s3/impl/S3SignatureV4.java` and `HashUtil.java` at the commit "Merge pull request #41 from EmadAlblueshi/maven-central") into the new `impl` package. Then:
    - Fix the four audited bugs: canonical query sorting; key (path) encoding; no mutation of request options/headers; Host signed with the port when it's non-default.
    - Add tests against the AWS SigV4 test vectors.
    - Build presigning on top of the same signer.
@@ -435,15 +443,15 @@ In effect this is a greenfield rewrite in the new package. Delete the old packag
      - a fast hex encoder instead of per-byte `String.format`;
      - no per-call `MessageDigest`/`Mac` provider lookup. `Mac` and `MessageDigest` are **not thread-safe**: use per-thread instances (e.g. a `ThreadLocal` of prototypes) or `clone()` a prototype per use, and never share one instance.
 10. **Presigned URLs: an own phase, Phase 3, right after the core client.** Streaming moves to Phase 4.
-    - Synchronous API returning the URL as a `String` (pure computation, no `Future`; `URI` dropped by audit R4). Usable standalone via `S3Presigner.create(options)` without a `Vertx` instance, and also exposed from the client.
+    - Synchronous API returning the URL as a `String` (pure computation, no `Future`; `URI` dropped by audit A4). Usable standalone via `S3Presigner.create(options)` without a `Vertx` instance, and also exposed from the client.
     - One shared SigV4 signer for requests and presigning (query-string auth, `UNSIGNED-PAYLOAD`). The derived signing key is cached per (date, region, service), keyed by credentials too so rotation is safe. The cache holds **only the current entry**, so rotated-out secrets aren't kept in memory.
     - The presigner endpoint is configurable separately from the client endpoint (public host vs internal Kubernetes address). Host is signed with the port when it's non-default.
     - GET and PUT. Expiry is validated (see "Phase 3 — presigner API"). Optional extra signed headers (e.g. `Content-Type`); by default only `host` is signed. `response-*` overrides, `X-Amz-Security-Token` support, and RFC 3986 key encoding with `/` preserved. *(Extra signed headers and `response-*` overrides deferred to 1.x by D3, 2026-11-21.)*
-    - A `java.time.Clock` only as an impl test hook (audit R4). Unit tests against the AWS SigV4 published examples. Integration tests download and upload via presigned URLs against Silo with a plain HTTP client.
+    - A `java.time.Clock` only as an impl test hook (audit A4). Unit tests against the AWS SigV4 published examples. Integration tests download and upload via presigned URLs against Silo with a plain HTTP client.
     - Presigned POST (browser form policy) is out of scope for now.
-    - ~~*Consequence:* presigning needs credentials synchronously, so the credentials abstraction must expose the current credentials without a `Future`.~~ **Superseded (2026-11-21, audit R3):** credentials are static (`S3ClientOptions.setCredentials`, fully JSON) and there is no credentials provider. The presigner signs with the static credentials of its options.
+    - ~~*Consequence:* presigning needs credentials synchronously, so the credentials abstraction must expose the current credentials without a `Future`.~~ **Superseded (2026-11-21, audit A3):** credentials are static (`S3ClientOptions.setCredentials`, fully JSON) and there is no credentials provider. The presigner signs with the static credentials of its options.
 
-### Phase 3 — presigner API (owner decision, 2026-11-21, audit R4 as revised)
+### Phase 3 — presigner API (owner decision, 2026-11-21, audit A4 as revised)
 Recorded before Phase 3 starts, so the presigner is codegen-legal and idiomatic from the first
 commit. `S3Presigner` is `@VertxGen` (`PackagePolicyTest` requires it of every API interface):
 
@@ -572,7 +580,7 @@ Content-Length (owner decision, 2026-11-23, step 4d)" below.
 
 ### Correction (2026-11-20): build tooling policy
 - **Keep docgen. Do not remove it.** The revamp is about the API. Build tooling changes only where a recorded decision requires it: removing web-client and Jackson, the Testcontainers/JUnit versions, `--release 11`, and the processor wiring for codegen and docgen.
-- The rest of the existing build, site and doc setup stays as it is: docgen, the asciidoctor site, javadoc, the source and test jars, Central publishing and the gpg profile. This **replaces** the earlier suggestions to drop processor-plugin output, docgen, asciidoctor or the test-jar, to add enforcer/spotless, and to rework CI beyond the two JDK jobs (setup-java v4, caching, permissions, tag pattern, job names). Those suggestions are withdrawn unless you request them.
+- The rest of the existing build, site and doc setup stays as it is: docgen, the asciidoctor site, javadoc, the source and test jars, Central publishing and the gpg profile. This **replaces** the earlier suggestions to drop processor-plugin output, docgen, asciidoctor or the test-jar, to add enforcer/spotless, and to rework CI beyond the two JDK jobs (setup-java v4, caching, permissions, tag pattern, job names). Those suggestions are withdrawn unless you request them. After `1.0.0-RC.1` the owner requested some of the CI ones, and more (owner decision, 2026-12-03): `actions/checkout@v7` and `actions/setup-java@v6` in every workflow, releases from `v*` tags only, with a check that the tag matches the pom's version, job names without "OSSRH", and a manually dispatched "Release dry run" workflow. The other CI suggestions (caching, a `permissions` block in `ci.yml`) stay withdrawn.
 
 ### Phase 1 — steps (each one is reviewed, verified with `mvn verify`, and committed by the owner)
 Steps 1 and 2 land as **one change**. Once web-client and Jackson are removed the old package can't compile, and on Vert.x 5.2.3 the old multipart tests hang anyway (see the test plan below).
@@ -593,7 +601,7 @@ Steps 1 and 2 land as **one change**. Once web-client and Jackson are removed th
   - `MINIO_REGION` is a legacy alias that behaves the same.
   - `MINIO_REGION_NAME` does **not** set the region; it is accepted silently.
 - **Deferred to Phase 2 (needs the signer):** an automated smoke test proving that a request signed for a different region is rejected. Use a bucket-level operation (e.g. ListObjects or HeadBucket on a bucket created with the correct region), not ListBuckets or GetBucketLocation. Assert 400 `AuthorizationHeaderMalformed`, plus success for the same request signed for `test-west-1`.
-- **Silo is the only container backend** (owner decision, 2026-11-20). Besides it, step 7 adds one opt-in, generic external backend profile driven by environment variables. Credentials are never committed.
+- **Silo is the only container backend** (owner decision, 2026-11-20). Besides it, step 7 adds one opt-in, generic external backend profile driven by environment variables. Credentials are never committed. *(Ceph RGW became an opt-in second container backend on 2026-11-22; see "Ceph RGW test backend".)*
 
 ### Phase 1 — additional concrete items
 - **Testcontainers 2.0.5** (the latest stable release; the owner already upgraded it in "Upgrade Testcontainers to fix Docker 29 compatibility"). The existing suite passes against Docker 29 with plain `mvn test`. Java 8 bytecode, so it works on the JDK 11 job.
@@ -613,7 +621,7 @@ Order rationale: options come before the transport, which consumes them (endpoin
 
 | # | Step | Contents | Tests |
 |---|---|---|---|
-| 1 | SigV4 signer (`impl`, package-private) | Port `S3SignatureV4`/`HashUtil` from `b7dc1f2` with all audited fixes (decision 9); injectable `Clock`; the payload hash is an input. | Vendored AWS SigV4 suite (botocore copy, Apache-2.0, with LICENSE and NOTICE); S3 unit tests; Silo: the deferred wrong-region test, special-character keys, unsorted multi-parameter query. Plus `PackagePolicyTest` for the package layout rules. |
+| 1 | SigV4 signer (`impl`, package-private) | Port `S3SignatureV4`/`HashUtil` from git history with all audited fixes (decision 9); injectable `Clock`; the payload hash is an input. | Vendored AWS SigV4 suite (botocore copy, Apache-2.0, with LICENSE and NOTICE); S3 unit tests; Silo: the deferred wrong-region test, special-character keys, unsorted multi-parameter query. Plus `PackagePolicyTest` for the package layout rules. |
 | 2 | Options and credentials (public, `@DataObject` + codegen) | `S3ClientOptions` (endpoint URI, required region, path-style vs virtual-hosted, credentials, payload-signing policy + `executeBlocking` threshold, timeouts, `HttpClientOptions` passthrough); `S3Credentials` (access key, secret, session token); a synchronous credentials-provider interface; copy constructors, `toJson`/`fromJson`. | Defaults, copy semantics, JSON round trip, secret redaction, validation. |
 | 3 | XML (`impl`) | Hardened StAX reader (DTDs and external entities off), escaping writer, the S3 `Error` document parser. Operation model parsers land with their operations. | Escaping, XXE and entity-expansion rejection, error variants (AWS, MinIO, Spaces), unknown elements ignored. |
 | 4 | Transport, errors, client lifecycle | `S3Client.create`/`close()` on `HttpClientAgent`; the single impl context helper (the only `ContextInternal` user): context-bound promises and the close hook; request building; payload-signing policy; `Content-Length` always set; `S3Exception` hierarchy (bodiless and non-XML errors, 301 region redirects); ListBuckets as the first operation; the **rule-3 guard test** in `PackagePolicyTest`. | Error mapping against a local Vert.x `HttpServer` stub; ListBuckets against Silo; harness for `close()` and ListBuckets. |
@@ -676,7 +684,7 @@ Order rationale: options come before the transport, which consumes them (endpoin
 - **Abandoned streams (owner answer).** An abandoned `getObjectStream` stream must not leak a pooled connection. The returned stream type gets one small cancel method that resets the request and releases the connection. The docs say the stream must be consumed or cancelled. The exact shape is proposed in the step 6 diff.
 
 ### Phase 2 — step 7: external backend profile (2026-11-20)
-- **PENDING (owner has no Spaces account yet, 2026-11-20):** Run the external profile against real Spaces before the first release, in both addressing styles:
+- **PENDING, now gate 7 (owner has no Spaces account yet, 2026-11-20):** Run the external profile against real Spaces before `1.0.0` (the release candidates don't need it), in both addressing styles:
   ```
   export S3_ENDPOINT=https://<region>.digitaloceanspaces.com
   export S3_REGION=<region>
@@ -687,7 +695,7 @@ Order rationale: options come before the transport, which consumes them (endpoin
   unset S3_ENDPOINT S3_REGION S3_ACCESS_KEY S3_SECRET_KEY
   ```
   Unverified until then: LocationConstraint, UNSIGNED-PAYLOAD on Spaces, virtual-hosted addressing, dot-segment and leading-slash key behavior.
-- **External backend target:** the external profile will run against DigitalOcean Spaces, which is built on Ceph RGW. That covers Ceph-specific behaviour, so no Ceph or SeaweedFS container is planned.
+- **External backend target:** the external profile will run against DigitalOcean Spaces, which is built on Ceph RGW. That covers Ceph-specific behaviour, so no Ceph or SeaweedFS container is planned. *(Superseded on 2026-11-22: Ceph RGW became an opt-in container backend; see "Ceph RGW test backend".)*
 - **Running it:** set `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`, then `mvn test -Dtest='S3Client*ExternalTest' -Dsurefire.failIfNoSpecifiedTests=false`. Optional, test-only `S3_PATH_STYLE=false` runs the same suites with virtual-hosted-style addressing (owner decision; the default stays path-style). No Docker is needed: the external suites don't start containers. A full `mvn verify` with the variables set runs them too.
 - **What the external suites expect:** AWS semantics. Keys with empty, `.` or `..` segments round-trip, and `/x` and `x` are distinct objects. A backend that behaves otherwise fails exactly those tests, naming the server's error. That is how differences are reported.
 - **New finding: Silo strips a leading `/` from keys** (verified): `/x` and `x` are the same object. On AWS they are distinct. The Silo subclasses expect this (`stripsLeadingSlash`).
@@ -761,16 +769,16 @@ Done in a separate **BREAKING** commit between steps 5 and 6, which revised deci
 ### Vert.x idiom audit (2026-11-21)
 - The report, the owner's decisions and the order of the changes are in
   [`VERTX_IDIOM_AUDIT.md`](VERTX_IDIOM_AUDIT.md). It is gate 2.
-- Applied as separate commits, each reviewed diff first: R1 + R2 (codegen annotations,
-  exceptions), R3 + R6 (static JSON credentials only, `userMetadata`), R5 (manual), R4 (Phase 3
+- Applied as separate commits, each reviewed diff first: A1 + A2 (codegen annotations,
+  exceptions), A3 + A6 (static JSON credentials only, `userMetadata`), A5 (manual), A4 (Phase 3
   presigner signatures).
 - Step 9 (CopyObject, DeleteObjects) is dropped for 1.0 (owner decision, 2026-11-21).
-- **R3 + R6 applied:** `S3CredentialsProvider` and the `credentialsProvider` option are gone;
+- **A3 + A6 applied:** `S3CredentialsProvider` and the `credentialsProvider` option are gone;
   `metadata` is `userMetadata` in `S3ObjectMetadata` and `S3PutObjectOptions` (still
   `Map<String, String>`), and `S3PutObjectOptions.putUserMetadata(name, value)` adds or replaces
   one entry, matching names case-insensitively. Codegen doesn't treat it as a JSON adder: the
   generated converter reads and writes only the `userMetadata` map, so no `@GenIgnore` is needed.
-- **R5 applied:** the manual has a Maven/Gradle dependency block, with coordinates and version
+- **A5 applied:** the manual has a Maven/Gradle dependency block, with coordinates and version
   filled in by docgen from `-Amaven.groupId/artifactId/version` (as in the official manuals; javac
   warns that no processor claims these options, because docgen reads them without declaring them;
   the warning is expected, owner decision 2026-11-21).
@@ -778,8 +786,8 @@ Done in a separate **BREAKING** commit between steps 5 and 6, which revised deci
   `Content-Length`, uses `send`, and cancels on the response's close handler and on a failed
   `send`. Correction to the audit: `send` alone doesn't notice a disconnect (see the report). A
   stub test proves the pattern. The Mutiny cancellation behaviour is a NOTE. The WARNING banner
-  stays until `1.0.0-RC1` (release checklist).
-- **R4 recorded** in "Phase 3 — presigner API": `String` URLs, `long` + `TimeUnit` expiry plus
+  stayed until `1.0.0-RC.1` (removed with gate 3).
+- **A4 recorded** in "Phase 3 — presigner API": `String` URLs, `long` + `TimeUnit` expiry plus
   Java-only `Duration` overloads (owner revision of "`long` seconds"), `Clock` only as an impl
   test hook, codegen-legal signatures verified by compiling. This completes the audit's changes
   (gate 2).
@@ -953,9 +961,12 @@ part uploads. Design decisions (owner, 2026-11-22):
   `S3_TEST_CEPH=true` passed 1,134 tests; the 57 skipped are the external suites (no credentials)
   and two harness checks that don't apply to non-Vert.x callers. No leak reports.
 - Environment: `quay.io/ceph/ceph:v20.2.5`, Docker 29.10.0, Temurin 21.0.9 and 11.0.33.
-- The `Ceph RGW` workflow runs from the default branch only, so it can't run before `revamping` is
-  merged. Dispatch it after the merge, before tagging `v1.0.0-RC.1`; the gate's checklist item stays
-  open until then.
+- Green locally again on 2026-12-02, with the streamed-upload part-buffer fix: 220 tests on JDK 21,
+  on the code `1.0.0-RC.1` was released with.
+- The `Ceph RGW` workflow runs from the default branch only, so it couldn't run before `revamping`
+  was merged (2026-12-03). It hadn't run when `v1.0.0-RC.1` was tagged the same day, so gate 6 for
+  `1.0.0-RC.1` rests on the local run above. The workflow must pass on `master` before
+  `v1.0.0-RC.2` is tagged (release checklist, step 4).
 
 ### Gate 5 — soak (owner decisions, 2026-11-26)
 - **Design**, approved as is:
@@ -1049,9 +1060,10 @@ part uploads. Design decisions (owner, 2026-11-22):
   pom change), because `MAVEN_OPTS` doesn't reach the forked test JVM. It uses `settings=default`
   plus `memory-leaks=gc-roots`, which gives the sampled objects still alive at exit their stack
   traces and paths to GC roots. It turns off `jdk.GCPhaseParallel`, which made up 60 of the 90 MB
-  recorded in 20 minutes. With the 512 MiB heap, GC events still add up to about 5 MB per minute
-  of load, so `maxsize=2g` keeps roughly the last 6 hours: a run that fails stops at its first
-  violation, so its recording reaches back that far from the failure. A heap dump is written on
+  recorded in 20 minutes. With the 512 MiB heap, GC events still added up to about 5 MB per
+  minute of load before the streamed-upload part-buffer fix, and about 3 MB after it:
+  `1.0.0-RC.1`'s 8-hour run recorded 1.5 GiB, so `maxage=10h` and `maxsize=2g` keep about the last
+  10 hours, a whole 8-hour run. A heap dump is written on
   `OutOfMemoryError`. The old-object samples didn't catch the slow growth in the first finding
   (small objects among some 400 MB/s of allocation are rarely sampled): two
   `jcmd <pid> GC.class_histogram` snapshots a few minutes apart did.
@@ -1154,8 +1166,9 @@ part uploads. Design decisions (owner, 2026-11-22):
     the recording.
   - **Analysis:** the streamed-download tail is the soak's own slow consumer (a 1 ms timer per
     8 KiB chunk), not the pool, server or client. RSS growth is memory glibc keeps after the JVM
-    frees it, levelling off (+92 → +1.8 MiB/h); JVM-tracked memory stays flat (NMT). The JVM's
-    direct-buffer counter reads 0 on JDK 25: Netty 4.2 allocates through `java.lang.foreign`.
+    frees it, levelling off (+92 → +1.8 MiB/h); JVM-tracked memory stays flat (NMT). A 30-minute
+    run as a 2-CPU JVM (`-XX:ActiveProcessorCount=2`, with NMT) peaked at 886 MiB resident. The
+    JVM's direct-buffer counter reads 0 on JDK 25: Netty 4.2 allocates through `java.lang.foreign`.
 - **`1.0.0-RC.1`'s gate run: passed** (2026-12-02 22:46 to 2026-12-03 06:46 UTC): the owner's
   8-hour soak of the commit "Release 1.0.0-RC.1" (Vert.x 5.2.3, with the part-buffer fix), which
   meets gate 5 for `1.0.0-RC.1`.
@@ -1167,7 +1180,8 @@ part uploads. Design decisions (owner, 2026-11-22):
     `samples.csv`:
     - live heap 51.5 to 51.8 MiB (+0.3 MiB, +0.0 MiB/h), at most 0.3 MiB above the baseline at any
       checkpoint;
-    - Netty direct memory 27.1 MiB and JVM direct buffers 0.0 MiB, flat;
+    - Netty direct memory 27.1 MiB at every checkpoint (27.1 to 57.1 MiB in the samples under
+      load) and JVM direct buffers 0.0 MiB, flat;
     - threads 66 and other open files 163 at every checkpoint;
     - at most 17 sockets under load and 15 connections at a checkpoint (the pools hold 28);
     - nothing waiting or in flight at any checkpoint; no `CLOSE_WAIT`, open upload or leftover
@@ -1276,10 +1290,10 @@ again, keep the full log.
   four shared suites, with AWS expectations except ListParts after an abort (`NoSuchKey`). Opt-in
   with `S3_TEST_CEPH=true`; skipped otherwise. Silo stays the default for regular runs.
 - **Steps:** (1) backend and suites; (2) a separate CI job (`.github/workflows/ceph.yml`, manual
-  trigger and weekly schedule, JDK 21), and `1.0.0-RC1` gate 6 (the `1.0.0` gates become 7 and
+  trigger and weekly schedule, JDK 21), and `1.0.0-RC.1` gate 6 (the `1.0.0` gates become 7 and
   8); (3) docs: the Silo/Ceph/AWS behaviour table and the Spaces notes. GitHub runs scheduled and
-  manually dispatched workflows from the default branch, so the job starts once `revamping` is
-  merged into `master`.
+  manually dispatched workflows from the default branch, so the job couldn't start before
+  `revamping` was merged into `master` (2026-12-03).
 
 ### Server behaviour: Silo, Ceph RGW v20 and AWS (verified 2026-11-22)
 Silo `RELEASE.2026-11-12T00-00-00Z` and Ceph RGW `v20.2.5` (single node, RADOS on memstore) were
@@ -1333,37 +1347,59 @@ the concrete steps.
   `putFile` streams file ranges and needs only a few chunks per upload.
 - [x] Gate 3: a migration note from `object-storage-client` 0.4.x: new coordinates and package;
   the old API is replaced, not migrated.
-- [ ] Release `1.0.0-RC.1` (the owner; the same steps for every release):
+- [x] Release `1.0.0-RC.1` (the owner; the same steps for every release, 0 and 1 only once):
   0. Before the first release, check the repository's secrets: `SONATYPE_NEXUS_USERNAME` and
      `SONATYPE_NEXUS_PASSWORD` must hold a Central Portal user token; `GPG_PRIVATE_KEY` and
      `MAVEN_GPG_PASSPHRASE` must be set. The GPG public key must be on a public key server.
   1. Rename the GitHub repository to `vertx-s3-client`, the name the pom's `url` and `scm` already
      use; GitHub redirects the old name. Point the README's CI badge and links at it.
   2. Make the release commit: the pom's `version` and the README's dependency snippets become
-     `1.0.0-RC.1`.
+     the release version (here `1.0.0-RC.1`).
      - The manual takes `${maven.version}` from the pom, and the `User-Agent` version is filtered
        from it at build time.
      - The 8-hour soak (gate 5) runs on this commit. If it ran on an earlier commit instead,
        nothing under `src` may differ: `git diff <soaked commit> HEAD -- src` is empty.
-  3. Once the soak passes, mark the pull request ready and merge it into `master`, keeping the
-     commits (a merge commit or a fast-forward, not a squash). CI's snapshot deploy skips a version
-     without `-SNAPSHOT`.
-  4. Dispatch the `Ceph RGW` workflow on `master` (gate 6) and wait for it to pass.
-  5. Tag the release commit `v1.0.0-RC.1` and push the tag. CI tests it, then runs
-     `mvn deploy -Prelease` on JDK 11, which signs, uploads to the Central Portal and waits for
-     validation.
+  3. Once the soak passes, merge the branch into `master`, keeping the commits (a merge commit or a
+     fast-forward, not a squash). CI's snapshot deploy skips a version without `-SNAPSHOT`.
+  4. Dispatch the `Ceph RGW` workflow (gate 6) and the `Release dry run` workflow on `master`, and
+     wait for both to pass. The dry run signs and bundles the release with the real secrets, but
+     doesn't upload it.
+  5. Tag the release commit `v<version>` and push the tag. CI tests it, checks that the tag is `v`
+     followed by the pom's version, then runs `mvn deploy -Prelease` on JDK 11, which signs,
+     uploads to the Central Portal and waits for validation.
      - Nothing is published automatically (`autoPublish` is off): publish the validated deployment
        in the Central Portal.
-  6. Create a GitHub release from the tag, marked as a pre-release.
+  6. Create a GitHub release from the tag, marked as a pre-release for a release candidate. The
+     GitHub releases are the release notes; there is no CHANGELOG (owner decision, 2026-12-03).
   7. Set the pom back to `1.0.0-SNAPSHOT` on a branch; the README keeps the released version.
-     - Pushes to `master` then deploy snapshots to the Central Portal, which needs snapshots
-       enabled for the namespace.
+     - Pushes to `master` then deploy snapshots to the Central Portal (snapshots are enabled for
+       the namespace).
+
+  `1.0.0-RC.1` was released on 2026-12-03:
+  - `revamping` was fast-forwarded into `master` (its pull request, #42, shows as merged), and the
+    repository was renamed to `vertx-s3-client`.
+  - The tag `v1.0.0-RC.1` is on the commit "Release 1.0.0-RC.1", the commit the 8-hour soak ran on
+    (see "Gate 5 — soak"). The GitHub release is a pre-release.
+  - Step 4 wasn't done: the `Ceph RGW` workflow hadn't run when the tag was pushed, so gate 6
+    rests on the local run of the same code (see "Gate 6 — Ceph RGW suites").
+  - CI's release job signed and uploaded the bundle, then failed while it waited for validation:
+    `central-publishing-maven-plugin` 0.7.0 couldn't read the `warnings` field the Central
+    Portal's status response now carries (`UnrecognizedPropertyException`). The owner published
+    the deployment manually in the Central Portal. A re-run of the job then failed with
+    "Component ... already exists", as expected once a version is published. The plugin is now
+    0.12.0, which reads that field and ignores unknown ones (since 0.11.0).
+  - Step 7 is the commit "Clean up the build and CI after 1.0.0-RC.1", with the plugin bump and
+    the CI changes the owner asked for (releases from `v*` tags only, the tag checked against the
+    pom's version, `actions/checkout@v7` and `actions/setup-java@v6`, job names without "OSSRH",
+    the `Release dry run` workflow).
+- [ ] Release `1.0.0-RC.2` after the Vert.x 5.2.4 bump and its own 8-hour soak (gate 5), by steps 2
+  to 7 above.
 - [ ] Publish the generated manual (e.g. GitHub Pages, from `mvn -DskipTests package site`) and
   link it from the README's "Documentation" section instead of the manual's source.
-- [ ] Gate 6 (required for each release candidate): the `Ceph RGW` workflow is green. It runs from
-  the default branch, so after `revamping` is merged; until then, run the Ceph suites locally.
-  Local runs are green (2026-11-26, 2026-12-02): dispatch the workflow after the merge, before
-  tagging `v1.0.0-RC.1`.
+- [x] Gate 6 for `1.0.0-RC.1`: the Ceph suites green locally (2026-11-26, and 2026-12-02 on its
+  code), which the gate allows; the `Ceph RGW` workflow hadn't run yet.
+- [ ] Gate 6 for `1.0.0-RC.2` (required for each release candidate): the `Ceph RGW` workflow is
+  green on `master`. It has never run: dispatch it before tagging `v1.0.0-RC.2` (step 4).
 - [ ] Gate 7 (required for `1.0.0`, not for the release candidates): run the external profile
   against real Spaces, in both addressing styles:
   ```
@@ -1391,12 +1427,9 @@ the concrete steps.
 
 ## Step 4 — Files to write on approval (nothing else; no commit)
 
-### `/home/emad/Projects/java/object-storage-client/CLAUDE.md`
-```
-@AGENTS.md
-```
+### `AGENTS.md`
+*History: the first draft, superseded by `AGENTS.md` at the repository root.*
 
-### `/home/emad/Projects/java/object-storage-client/AGENTS.md`
 Items marked *(pending decision)* use my recommended defaults until you answer the questions above.
 
 ````markdown
@@ -1505,7 +1538,6 @@ migrated; backward compatibility is NOT a goal. Do not add code to the old packa
 
 ---
 
-## Verification (after writing the two files)
-- `git status` shows only `AGENTS.md` and `CLAUDE.md` as untracked; nothing is committed.
-- `cat CLAUDE.md` is exactly `@AGENTS.md`.
+## Verification (after writing the file)
+- `git status` shows only `AGENTS.md` as untracked; nothing is committed.
 - The repo build is unaffected: `mvn -q -DskipTests compile` still passes.

@@ -21,8 +21,9 @@ import io.vertx.core.streams.ReadStream;
  * <p>
  * Failures are {@link S3Exception}s: an {@link S3ServiceException} when the server returned an
  * error response, an {@link S3ClientException} for everything else (connection, TLS, invalid
- * response, invalid argument, closed client). Methods never throw; failures are reported through
- * the returned Future.
+ * response, invalid argument, closed client); only the failure of a stream given to
+ * {@link #putObject(String, String, ReadStream)} is passed on as it is. The methods returning a
+ * Future never throw; failures are reported through the returned Future.
  * <p>
  * A client is thread-safe and can be shared between verticles. It is bound to the {@code Vertx}
  * it was created with. Created inside a verticle, it is closed automatically when that verticle
@@ -147,12 +148,14 @@ public interface S3Client {
    * <p>
    * A stream that ends within the first 8 MiB is sent as one PutObject; a longer one as a multipart
    * upload of 8 MiB parts, one uploading while the next one is read. The upload keeps the buffers
-   * the stream emits, without copying them, until they are sent: at most two parts (16 MiB), about
-   * 8 MiB while the server keeps up. So the stream must not change a buffer after emitting it.
-   * A stream is limited to 10,000 parts (78 GiB; upload larger files with
-   * {@link #putFile(String, String, String)}). If the stream fails, a part
-   * or the completion fails, or the client is closed, the multipart upload is aborted and the
-   * Future fails. With invalid arguments the stream isn't read and stays paused.
+   * the stream emits until they are sent, copying only runs of chunks under 4 KiB: up to about
+   * 16 MiB (two parts), about 8 MiB while the server keeps up. So the stream must not change a
+   * buffer after emitting it. A stream is limited to 10,000 parts (78 GiB; upload larger files with
+   * {@link #putFile(String, String, String)}). If the stream fails, a part or the completion
+   * fails, or the client is closed, the multipart upload is aborted and the Future fails with the
+   * original cause (the stream's own exception if the stream failed); an upload already completing
+   * when the client is closed finishes. With invalid arguments the stream isn't read and stays
+   * paused.
    *
    * @param bucket the bucket name
    * @param key the object key

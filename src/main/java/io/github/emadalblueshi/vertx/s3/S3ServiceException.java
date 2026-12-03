@@ -5,7 +5,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * The server answered with an error response (HTTP status 3xx, 4xx or 5xx).
+ * The server answered with an error response: HTTP status 3xx, 4xx or 5xx, or an {@code <Error>}
+ * document in the {@code 200} response of CompleteMultipartUpload (the status code is then 200).
  * <p>
  * {@link #getErrorCode()} is the S3 error code from the response's {@code <Error>} document,
  * e.g. {@code NoSuchBucket}, {@code AccessDenied}, {@code SignatureDoesNotMatch}. It is

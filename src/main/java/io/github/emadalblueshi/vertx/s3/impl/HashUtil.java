@@ -10,7 +10,8 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * SHA-256, HMAC-SHA256 and hex helpers for SigV4.
  * <p>
- * Ported from {@code objectstorage.client.s3.impl.HashUtil} (commit {@code b7dc1f2}), with these fixes:
+ * Ported from {@code objectstorage.client.s3.impl.HashUtil} (the commit "Merge pull request #41
+ * from EmadAlblueshi/maven-central"), with these fixes:
  * <ul>
  *   <li>No provider lookup per call. A prototype {@link MessageDigest}/{@link Mac} is looked up
  *   once and {@code clone()}d for every use. These classes are not thread-safe, so an instance

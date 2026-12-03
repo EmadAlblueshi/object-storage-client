@@ -30,10 +30,10 @@ public interface S3ObjectStream extends ReadStream<Buffer> {
   S3ObjectMetadata metadata();
 
   /**
-   * Stops the download and releases its connection (it is closed, not reused). Idempotent, and a
-   * no-op once the stream has ended. If the stream hadn't ended or failed, its exception handler
-   * then receives an {@link S3ClientException} saying it was cancelled, so a pipe fails instead of
-   * hanging; no data or end event follows.
+   * Stops the download and releases its connection, closing it (not reused) if the response is
+   * still arriving. Idempotent, and a no-op once the stream has ended. If the stream hadn't ended
+   * or failed, its exception handler then receives an {@link S3ClientException} saying it was
+   * cancelled, so a pipe fails instead of hanging; no data or end event follows.
    *
    * @return a future completed on the caller's context once the cancellation is done; it never
    *     fails (if the response had already ended, there is nothing left to close)

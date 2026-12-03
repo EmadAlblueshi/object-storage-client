@@ -5,8 +5,8 @@ import io.vertx.codegen.json.annotations.JsonGen;
 import io.vertx.core.json.JsonObject;
 
 /**
- * The owner of a bucket or object: the canonical user id and, where the provider reports one,
- * a display name.
+ * The owner of the buckets listed by {@link S3Client#listBuckets()}: the canonical user id and,
+ * where the provider reports one, a display name.
  */
 @DataObject
 @JsonGen(publicConverter = false)

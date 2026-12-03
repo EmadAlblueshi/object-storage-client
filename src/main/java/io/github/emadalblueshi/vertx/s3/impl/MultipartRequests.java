@@ -39,7 +39,7 @@ final class MultipartRequests {
    * The part size for an upload of {@code size} bytes: the smallest multiple of {@code minimum}
    * that fits it in {@code maxParts} parts (so {@code minimum} up to {@code minimum * maxParts}
    * bytes). For sizes up to {@link #MAX_OBJECT_SIZE} with the 8 MiB minimum and 10,000 parts, at
-   * most 552 MiB.
+   * most 528 MiB.
    */
   static int partSizeFor(long size, int minimum, int maxParts) {
     long needed = (size + maxParts - 1) / maxParts;

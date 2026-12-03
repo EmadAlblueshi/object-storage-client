@@ -3,8 +3,8 @@ package io.github.emadalblueshi.vertx.s3;
 import io.vertx.core.VertxException;
 
 /**
- * Base class of every failure reported by the S3 client, so callers can handle all of them with
- * one type:
+ * Base class of every failure the S3 client reports itself (the failure of a stream given to
+ * {@code putObject} is passed on as it is), so callers can handle all of them with one type:
  * <ul>
  *   <li>{@link S3ServiceException}: the server answered with an error response (HTTP status,
  *   S3 error code, request id).</li>

@@ -255,8 +255,8 @@ public class Examples {
     // contentType, contentMd5 and size come from the app, after your checks (an allowed type, a size within your limit)
     S3PresignedRequest upload = presigner.presignPut("my-bucket", key, 10, TimeUnit.MINUTES,
       new S3PresignPutOptions().setContentType(contentType).setContentMd5(contentMd5).setContentLength(size));
-    // Remember the key as this user's pending upload, and return
-    // {"url": ..., "method": "PUT", "headers": {"Content-Type": ..., "Content-MD5": ..., "Content-Length": ...}}
+    // Remember the key as this user's pending upload, and return {"url": ..., "method": "PUT",
+    // "headers": {"Content-Type": ..., "Content-MD5": ..., "Content-Length": ...}, "key": ...}
     return upload.toJson().put("key", key);
   }
 

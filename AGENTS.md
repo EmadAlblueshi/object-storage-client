@@ -42,18 +42,18 @@ presigned POST, ListBuckets pagination, per-operation timeout settings, a retry 
 Asynchronous, idiomatic Vert.x 5 client for Amazon S3 and S3-compatible storage
 (e.g. DigitalOcean Spaces; MinIO-compatible servers for local dev and tests).
 
-**Rename in progress:** formerly `object-storage-client`
-(`io.github.emadalblueshi.objectstorage.client`). The old API is being replaced, not
-migrated; backward compatibility is NOT a goal. Do not add code to the old package.
+**Renamed:** formerly `object-storage-client` (`io.github.emadalblueshi.objectstorage.client`);
+the repository is `vertx-s3-client` since `1.0.0-RC.1`. The old API was replaced, not migrated:
+backward compatibility with it is NOT a goal.
 
 **Roadmap:** [`docs/REVAMP_PLAN.md`](docs/REVAMP_PLAN.md) is the source of truth for the
 revamp roadmap, phases and recorded decisions. Follow it; when it and this file disagree, ask.
 
-**Releases:** nothing is published until the gates in the "1.0.0 release gates" section of
-[`docs/REVAMP_PLAN.md`](docs/REVAMP_PLAN.md) pass. Release candidates are versioned `1.0.0-RC.N`
-and tagged `v1.0.0-RC.N` (owner decision, 2026-12-02): `1.0.0-RC.1` on Vert.x 5.2.3, `1.0.0-RC.2`
-after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gate. After
-`1.0.0-RC.1`, any public API change means a new RC.
+**Releases:** a version is published only once it passes the gates in the "1.0.0 release gates"
+section of [`docs/REVAMP_PLAN.md`](docs/REVAMP_PLAN.md). Release candidates are versioned
+`1.0.0-RC.N` and tagged `v1.0.0-RC.N` (owner decision, 2026-12-02): `1.0.0-RC.1` (Vert.x 5.2.3)
+was released on 2026-12-03; `1.0.0-RC.2` follows the Vert.x 5.2.4 bump, then `1.0.0`. Only the
+owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API change means a new RC.
 
 ## Tech stack
 - Maven, single module.
@@ -128,8 +128,11 @@ after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gat
 - The revamp is about the API. Change build tooling **only where a recorded decision requires
   it**: removing web-client and Jackson, the Testcontainers/JUnit versions, `--release 11`, the
   processor wiring for codegen and docgen, the filtered `src/main/resources-filtered`
-  directory that supplies the `User-Agent` version, and the test-only module reads below (owner
-  decision, 2026-12-02).
+  directory that supplies the `User-Agent` version, the test-only module reads below (owner
+  decision, 2026-12-02), and the clean-up after `1.0.0-RC.1` (owner decision, 2026-12-03):
+  `central-publishing-maven-plugin` 0.12.0, and in CI `actions/checkout@v7` and
+  `actions/setup-java@v6`, releases from `v*` tags only, checked against the pom's version, job
+  names without "OSSRH", and the "Release dry run" workflow (see "CI").
 - Tests read a thread's allocated bytes through `com.sun.management`, and the module reads
   neither management module: the test compile adds `--add-modules jdk.management` and
   `--add-reads io.github.emadalblueshi.vertx.s3=java.management,jdk.management`, and surefire's
@@ -174,10 +177,9 @@ after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gat
   channel by directly writing to native stream" and writes a `.dumpstream` file (harmless).
   `memory-leaks=gc-roots` records stack traces and paths to GC roots for sampled objects still
   alive at exit; `jdk.GCPhaseParallel` is off because it alone would fill most of the recording.
-  With the 512 MiB heap the recording still grows about 5 MB per minute of load (mostly GC
-  events), so `maxsize=2g` keeps roughly the last 6 hours; a run that fails stops at its first
-  violation, so its recording reaches back that far from the failure. The recording is written
-  when the test JVM exits;
+  With the 512 MiB heap the recording still grows about 3 MB per minute of load (mostly GC
+  events), so `maxage=10h` and `maxsize=2g` keep about the last 10 hours: `1.0.0-RC.1`'s 8-hour
+  run recorded 1.5 GiB and kept all of it. The recording is written when the test JVM exits;
   `jcmd <pid> JFR.dump name=1 filename=target/soak-now.jfr` copies it while the soak runs. Read it
   with JDK Mission Control, or `jfr summary target/soak.jfr` and
   `jfr print --events jdk.OldObjectSample target/soak.jfr`. A slow leak of small objects under this
@@ -275,9 +277,10 @@ after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gat
 - SigV4: sorted, RFC 3986-encoded canonical query; S3 single-encoded path; Host includes
   a non-default port; request options are immutable per call and never mutated by the client.
 - **One shared SigV4 signer** (in `impl`) serves both requests and presigning. It is **ported**
-  from the original `S3SignatureV4`/`HashUtil` (git history, `b7dc1f2`) and fixed, NOT rewritten
-  from scratch. The derived signing key is cached per (date, region, service, credentials), and
-  the cache holds only the current entry, so rotated-out secrets aren't kept in memory.
+  from the original `S3SignatureV4`/`HashUtil` (git history, the commit "Merge pull request #41
+  from EmadAlblueshi/maven-central") and fixed, NOT rewritten from scratch. The derived signing key
+  is cached per (date, region, service, credentials), and the cache holds only the current entry,
+  so rotated-out secrets aren't kept in memory.
 - `Mac`/`MessageDigest` are not thread-safe: use per-thread instances or `clone()` a prototype per
   use, and never share one instance.
 - Multipart: the public operations serve uploads whose parts clients send through presigned part
@@ -303,7 +306,8 @@ after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gat
     is sent like a `putFile` range, through `Transport.executeStreamed` with its exact
     `Content-Length`, and each buffer is dropped once written.
   - One part uploads while the next fills; the source is paused while a full part waits, so an
-    upload holds at most two parts (16 MiB), about 8 MiB while the server keeps up.
+    upload holds at most two parts (16 MiB) and the chunks that arrive as it pauses, about 8 MiB
+    while the server keeps up.
   - The source must not change a buffer after emitting it, as with any `WriteStream`; the
     `putObject(ReadStream)` javadoc says so.
   - Over plain HTTP each part is hashed incrementally as its chunks arrive, copied through one
@@ -312,7 +316,8 @@ after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gat
   A stream over 10,000 parts (78 GiB) fails with an `S3ClientException`. Every failure
   (source, part, completion, limit, client close) lets an in-flight request settle, aborts the
   multipart upload and fails with the original cause; a failed abort is attached as suppressed.
-  Closing the client aborts the streamed uploads in progress before the transport closes.
+  Closing the client aborts the streamed uploads in progress before the transport closes; one
+  whose completion (or single PutObject) is already in flight finishes instead.
 - File uploads (`putFile`, `impl.FileUpload`; owner decision, 2026-11-22): the file's size is read
   (`FileSystem.props`) and the file opened (then closed) on the caller's context before any
   request, so a missing file, a directory or a file over 5 TiB fails without contacting the
@@ -324,7 +329,8 @@ after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gat
   failure or a range that reads short (the file shrank) resets the request. HTTPS sends
   `UNSIGNED-PAYLOAD`; plain HTTP reads each range twice, hashing it first. A file changed in
   place without a length change isn't detected. On failure or client close, the requests in
-  flight are reset, and once they settle the upload is aborted. Every handle is closed. File
+  flight are reset, and once they settle the upload is aborted; a completion already in flight
+  finishes instead. Every handle is closed. File
   problems are `S3ClientException`s; S3 failures pass through.
 - Large objects are never buffered in memory. `getObject` (Buffer) is for small objects only and
   is size-capped: it fails with an `S3ClientException` pointing to `getObjectStream` instead of
@@ -350,12 +356,13 @@ after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gat
   object-stream handlers run on the caller's context (rule 4).
 - `S3ObjectStream` is handed out paused, with its own handlers attached to the response at once
   (Vert.x drops chunks that arrive with no handler set). It delivers at most one terminal event
-  (end, failure or cancellation). `cancel()` closes the connection and fails the stream with an
-  `S3ClientException`, so pipes don't hang. Object streams must be consumed or cancelled; docs
-  and examples always show the cancel on paths that don't consume. That includes a failed
-  `pipeTo` and, for an `HttpServerResponse`, the response's close handler: `send(stream)` doesn't
-  notice a disconnected HTTP client until a write fails (Vert.x's pipe doesn't watch the
-  destination), and on a write failure Vert.x resumes the stream and drains the object.
+  (end, failure or cancellation). `cancel()` closes the connection if the response is still
+  arriving, and fails the stream with an `S3ClientException`, so pipes don't hang. Object streams
+  must be consumed or cancelled; docs and examples always show the cancel on paths that don't
+  consume. That includes a failed `pipeTo` and, for an `HttpServerResponse`, the response's close
+  handler: `send(stream)` doesn't notice a disconnected HTTP client until a write fails (Vert.x's
+  pipe doesn't watch the destination), and on a write failure Vert.x resumes the stream and drains
+  the object.
 - ListObjectsV2 always sends `encoding-type=url`. Keys and prefixes are decoded (form-style:
   `+` is a space) only when the response says `<EncodingType>url</EncodingType>`. There is no
   paging helper: the caller pages with the continuation token.
@@ -380,7 +387,7 @@ after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gat
   standalone via `S3Presigner.create(S3ClientOptions)` without a `Vertx` instance, and from the
   client as `S3Client.presigner()`: a `@CacheReturn` accessor sharing the client's signer, usable
   after `close()` (owner decision D2, 2026-11-21). It holds no resources and is thread-safe.
-- Signatures (owner decision, 2026-11-21, audit R4 as revised): the expiry is an amount and a
+- Signatures (owner decision, 2026-11-21, audit A4 as revised): the expiry is an amount and a
   `TimeUnit`, in Vert.x's order (as `Future.timeout(long, TimeUnit)`), plus Java-only `Duration`
   overloads marked `@GenIgnore(GenIgnore.PERMITTED_TYPE)`:
   `presignGet`/`presignPut(String bucket, String key, long expiry, TimeUnit unit)` and
@@ -457,7 +464,7 @@ after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gat
   entries that Vert.x writes in clear inside the nested `HttpClientOptions` JSON (key and trust
   stores, proxy auth).
 - No default credentials; fail fast when they are missing.
-- **Credentials are static** (owner decision, 2026-11-21, audit R3):
+- **Credentials are static** (owner decision, 2026-11-21, audit A3):
   `S3ClientOptions.setCredentials(S3Credentials)` is the only way to configure them, and it is
   fully JSON (`new S3ClientOptions(config.getJsonObject("s3"))`). The client copies them at
   creation; to change keys, create a new client. No credentials provider, `Supplier` overload or
@@ -602,28 +609,39 @@ after the Vert.x 5.2.4 bump, then `1.0.0`. Only the owner relaxes or drops a gat
 - Both jobs must pass without `-Dapi.version` or other Docker workarounds.
 - Ceph RGW job (`.github/workflows/ceph.yml`): the `S3Client*CephTest`/`*CephTlsTest` suites on JDK
   21 with `S3_TEST_CEPH=true`, on demand and weekly, never on every push (owner decision,
-  2026-11-22). GitHub runs it from the default branch only.
+  2026-11-22). GitHub runs its schedule on the default branch only.
+- Deploy job (pushes to `master`, after the tests): deploys a `-SNAPSHOT` version to the Central
+  Portal's snapshot repository and skips any other version.
+- Release job (`v*` tags only, after the tests): fails unless the tag is `v` followed by the pom's
+  version, then runs `mvn deploy -Prelease` on JDK 11, which signs, uploads to the Central Portal
+  and waits for validation. Publishing is manual, in the Central Portal (`autoPublish` is off).
+- Release dry run (`.github/workflows/release-dry-run.yml`; owner decision, 2026-12-03): dispatched
+  by hand, it runs the release job's steps with the real secrets, signing included, but with
+  `-DskipUpload=true`, so nothing reaches the Central Portal, then verifies every staged signature.
+  Dispatch it on `master` before tagging a release (step 4 of the plan's release checklist). It
+  has no tag check.
 
 ## Branch & commit conventions
-- Work on feature branches off `revamping` (or `master` after the merge). Never commit to `master` directly.
+- Work on feature branches off `master`. Never commit to `master` directly.
 - Small, focused commits, imperative subject (≤72 chars), body explains why.
 - Mark breaking API changes with `BREAKING:` in the commit body.
 - No `Co-Authored-By` or other trailers in commit messages.
 - The repository is public. Repo files and commit messages are library-focused only: nothing
   about the owner's personal projects, applications, deployments or business. Owner decisions are
   recorded as "owner decision (date)" with library-focused reasons.
-- Docs and javadoc never quote commit hashes from the `revamping` branch: they change if the
-  branch is rewritten. Name the commit by its subject instead. Hashes of commits on `master`
-  (e.g. `b7dc1f2`) are fine.
+- Docs, javadoc and comments never quote a commit hash (owner decision, 2026-12-03): name a
+  commit by its subject, and a release by its tag.
 - Releases are tagged `v<version>` on `master`, e.g. `v1.0.0-RC.1` (owner decision, 2026-12-02).
-  Pushing a tag makes CI publish the version the pom holds at the tagged commit, so that commit
-  sets the release version (see the plan's release checklist). Only the owner tags.
+  Pushing a `v*` tag makes CI publish the version the pom holds at the tagged commit, so that
+  commit sets the release version; the release job fails if the tag isn't `v` followed by that
+  version (see the plan's release checklist). Only the owner tags.
 
 ## Do / Don't for AI agents
 **Do**
 - Read this file and the relevant code before editing. Keep changes scoped to the task.
 - Add or adjust tests (including context tests) with every behavior change. Run `mvn verify`.
-- Prefer deleting dead code over preserving it. There are no compatibility obligations.
+- Prefer deleting dead code over preserving it. There are no compatibility obligations to
+  `object-storage-client`; a public API change means a new RC (see "Releases").
 - Ask before adding any dependency, using an `io.vertx.core.internal` API not listed above,
   changing public API shape, or adding a public method or option the scope section doesn't
   cover.

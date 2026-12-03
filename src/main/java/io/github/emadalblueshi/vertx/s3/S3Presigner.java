@@ -40,7 +40,7 @@ public interface S3Presigner {
    * Creates a presigner, without a {@code Vertx} instance.
    *
    * @param options the options (copied; later changes have no effect); the transport settings are
-   *     ignored
+   *     only validated, as for {@link S3Client#create}
    * @return the presigner
    * @throws IllegalArgumentException if the options are invalid, as for {@link S3Client#create}
    * @throws NullPointerException if {@code options} is {@code null}

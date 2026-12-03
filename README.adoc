@@ -116,9 +116,9 @@ client.putObject("my-bucket", "uploads/" + UUID.randomUUID(), request)
   .onFailure(err -> request.response().setStatusCode(502).end());
 ----
 
-A streamed upload holds at most 16 MiB of the stream's buffers while it runs, about 8 MiB while the
-server keeps up; size memory for the streamed uploads you run at once. `putFile` needs only a few
-chunks.
+A streamed upload holds up to about 16 MiB of the stream's buffers (two 8 MiB parts), about 8 MiB
+while the server keeps up; size memory for the streamed uploads you run at once. `putFile` needs
+only a few chunks.
 
 === Streaming an object to an HTTP response
 
@@ -158,7 +158,7 @@ String downloadUrl = presigner.presignGet("my-bucket", "uploads/photo.jpg", 5, T
 ----
 
 With options, a presigned `PUT` signs headers the upload must send exactly (`Content-Type`,
-`Content-MD5`), and a presigned `GET` overrides the response's `Content-Type`,
+`Content-MD5`, `Content-Length`), and a presigned `GET` overrides the response's `Content-Type`,
 `Content-Disposition` and `Cache-Control`. The result carries the URL, the method and the headers
 to send:
 
@@ -211,18 +211,19 @@ safe to log.
 default): download anything larger with `getObjectStream`, which reads with backpressure.
 * `putObject` with a `Buffer` holds the whole body: upload large data with `putFile` or
 `putObject` with a `ReadStream`.
-* A streamed upload (`putObject` with a `ReadStream`) keeps the stream's buffers, without copying
-them, until they are sent: at most two 8 MiB parts, 16 MiB, and about 8 MiB while the server keeps
-up (8.2 MiB measured with a part waiting for its reply). 50 at once need up to 800 MiB. `putFile`
-streams each part from its file range and needs only a few chunks, whatever the file's size.
+* A streamed upload (`putObject` with a `ReadStream`) keeps the stream's buffers until they are
+sent, copying only runs of chunks under 4 KiB: up to about 16 MiB (two 8 MiB parts), and about
+8 MiB while the server keeps up (8.2 MiB measured with a part waiting for its reply). 50 at once
+need up to about 800 MiB. `putFile` streams each part from its file range and needs only a few
+chunks, whatever the file's size.
 * The JVM needs memory beyond the heap: metaspace, compiled code, GC data, thread stacks, Netty's
 pooled direct buffers, and the C library's allocator, which keeps memory the JVM has freed.
-Netty's buffers are a small part of it: in the client's soak test (eight transfers at a time,
-`-Xmx512m`) they took 15 to 55 MiB, while the process peaked at 886 MiB resident with 2 CPUs and
-969 MiB with 20 (with a flight recording, over 8 hours). Leave at least 512 MiB between the heap's
-maximum and the container's limit, e.g. `-Xmx512m` (or `-XX:MaxRAMPercentage=40`) with a 1.25 GiB
-limit, and check your service's resident memory under load. `-XX:MaxDirectMemorySize` caps only
-Netty's buffers.
+Netty's buffers are a small part of it: in the client's 8-hour soak test of `1.0.0-RC.1` (eight
+transfers at a time, `-Xmx512m`, 20 CPUs, with a flight recording) they took 27 to 57 MiB, while
+the process peaked at 896 MiB resident; an earlier 30-minute run as a 2-CPU JVM peaked at 886 MiB.
+Leave at least 512 MiB between the heap's maximum and the container's limit, e.g. `-Xmx512m` (or
+`-XX:MaxRAMPercentage=40`) with a 1.25 GiB limit, and check your service's resident memory under
+load. `-XX:MaxDirectMemorySize` caps only Netty's buffers.
 
 *Connection pool.* A request holds a pooled connection while it runs, an object stream until it is
 read to the end or cancelled, and `putFile` two at a time. Vert.x pools 5 connections per host by
@@ -233,10 +234,11 @@ pool.
 
 *Graceful shutdown.* A client created in a verticle is closed when the verticle is undeployed, and
 any other client when its `Vertx` instance is closed, so closing Vert.x on `SIGTERM` closes the
-client. Closing aborts the streamed and file uploads still running: they leave no parts behind, but
-they fail. Stop taking new work first (fail the readiness probe, stop the HTTP server), let the
-transfers in flight finish within `terminationGracePeriodSeconds`, then close. A cleanup job using
-`listMultipartUploads` finds the presigned multipart uploads whose completion was interrupted.
+client. Closing aborts the streamed and file uploads still running (except one already completing):
+they leave no parts behind, but they fail. Stop taking new work first (fail the readiness probe,
+stop the HTTP server), let the transfers in flight finish within `terminationGracePeriodSeconds`,
+then close. A cleanup job using `listMultipartUploads` finds the presigned multipart uploads whose
+completion was interrupted.
 
 *Endpoints.* The client can reach the storage at an in-cluster address while presigned URLs point
 to the public one: set `setPublicEndpoint`. The URL's host is signed, so an ingress or proxy in

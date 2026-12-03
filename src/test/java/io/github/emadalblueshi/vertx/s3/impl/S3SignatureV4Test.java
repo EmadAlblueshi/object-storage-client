@@ -100,7 +100,8 @@ class S3SignatureV4Test {
 
     assertEquals(List.of(Map.entry("Content-Type", "text/plain")), headers);
     assertEquals(List.of(Map.entry("uploads", "")), query);
-    assertEquals(first.authorization, second.authorization); // the b7dc1f2 reuse bug signed a stale Authorization
+    // The original signer's reuse bug signed a stale Authorization.
+    assertEquals(first.authorization, second.authorization);
   }
 
   @ParameterizedTest
