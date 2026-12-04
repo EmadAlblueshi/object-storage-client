@@ -14,8 +14,11 @@ import io.vertx.core.streams.ReadStream;
  * <p>
  * The stream is handed out <strong>paused</strong>: no data flows until you set a handler and
  * call {@link #resume()} or {@link #fetch(long)}, or consume it with {@code pipeTo} (e.g. to an
- * {@code AsyncFile} or an {@code HttpServerResponse}) or {@code collect}, which resume it. Its handlers run on the context that
- * called {@code getObjectStream}. A failure while reading is reported to the
+ * {@code AsyncFile} or an {@code HttpServerResponse}) or {@code collect}, which resume it. Its
+ * handlers run on the context that called {@code getObjectStream}. The Futures of
+ * {@code pipeTo}, {@code collect} and a {@linkplain #pipe() pipe}'s {@code to} complete on the
+ * context that calls them, as {@link #cancel()}'s does, even when the destination belongs to
+ * another context. A failure while reading is reported to the
  * {@linkplain #exceptionHandler exception handler} as an {@link S3ClientException}.
  * <p>
  * <strong>Consume or cancel it.</strong> Until the stream ends, it holds a pooled HTTP

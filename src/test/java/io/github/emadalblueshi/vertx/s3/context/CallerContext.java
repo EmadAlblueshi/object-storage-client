@@ -49,6 +49,10 @@ import io.vertx.core.streams.WriteStream;
  * simulate wrong implementations must defer the wrong completion until after the current caller
  * task has finished.
  * <p>
+ * {@link #assertBoundToCallerContext} doesn't depend on timing: once the Future is complete, a
+ * listener attached from a plain thread runs on a Vert.x context only if the Future is bound to
+ * one.
+ * <p>
  * This is why AGENTS.md (Vert.x rule 3) requires every Future returned by the public API to come
  * from a promise bound to the caller's context. With that rule, correctness doesn't depend on
  * timing. The harness complements the rule but can't prove it.
@@ -122,6 +126,43 @@ public final class CallerContext {
         future.onComplete(ar -> {
           if (check.verifyFuture("Future completion", callerCtx)) {
             check.complete(ar);
+          }
+        });
+      }
+    });
+    return check.future();
+  }
+
+  /**
+   * Like {@link #assertCompletesOnCallerContext}, and also checks that the Future is bound to the
+   * context it completed on (Vert.x rule 3): once it is complete, a listener attached from a plain
+   * thread must run on that same context. A Future built on a context-less promise runs such a
+   * listener on the attaching thread, whenever and wherever it completed. Use it where a
+   * composition would hide the Future under test: a composition completes on the context of the
+   * Future it starts from.
+   *
+   * @return the operation's outcome once the checks pass
+   */
+  public <T> Future<T> assertBoundToCallerContext(Function<Context, Future<T>> op) {
+    Check<T> check = new Check<>("Future binding");
+    runAsCaller(check, callerCtx -> {
+      Future<T> future = invoke(check, op, callerCtx);
+      if (future != null) {
+        future.onComplete(ar -> {
+          Context completedOn = Vertx.currentContext();
+          if (check.verifyFuture("Future completion", callerCtx)) {
+            Thread late = new Thread(() -> future.onComplete(again -> {
+              Context actual = Vertx.currentContext();
+              if (actual == null || actual != completedOn) {
+                check.violation("a listener attached from a plain thread once the Future was complete ran on "
+                  + describe(actual) + " (thread " + Thread.currentThread().getName() + "), but the first one ran on "
+                  + describe(completedOn) + ": the Future isn't bound to a context");
+              } else {
+                check.complete(ar);
+              }
+            }), "late-listener");
+            late.setDaemon(true);
+            late.start();
           }
         });
       }

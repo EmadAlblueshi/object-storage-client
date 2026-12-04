@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.stream.Collector;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -21,8 +23,16 @@ import io.github.emadalblueshi.vertx.s3.context.CallerContext;
 import io.github.emadalblueshi.vertx.s3.context.CallerKind;
 import io.github.emadalblueshi.vertx.s3.impl.MultipartTestSupport;
 import io.vertx.core.Future;
+import io.vertx.core.Handler;
+import io.vertx.core.Promise;
+import io.vertx.core.VerticleBase;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientResponse;
+import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.streams.WriteStream;
 import io.vertx.junit5.VertxExtension;
 import io.vertx.junit5.VertxTestContext;
 
@@ -42,6 +52,10 @@ abstract class S3ClientContextTestBase {
   protected S3Client client;
   private final String objectBucket = "ctx-objects-" + UUID.randomUUID().toString().substring(0, 8);
   private final byte[] streamContent = new byte[256 * 1024];
+
+  /** Collects an object stream's buffers into one. */
+  private static final Collector<Buffer, Buffer, Buffer> BUFFERS =
+    Collector.of(Buffer::buffer, Buffer::appendBuffer, Buffer::appendBuffer);
 
   protected abstract CallerKind kind();
 
@@ -238,6 +252,118 @@ abstract class S3ClientContextTestBase {
     caller.assertCompletesOnCallerContext(ctx -> client.getObjectStream(objectBucket, "stream-object"))
       .compose(stream -> caller.assertCompletesOnCallerContext(ctx -> stream.cancel()))
       .onComplete(testContext.succeedingThenComplete());
+  }
+
+  /*
+   * collect, pipeTo and pipe come from Vert.x's ReadStream. The tests below check the Future each
+   * returns, with the binding check, not a composition around it.
+   */
+
+  @Test
+  void collectCompletesOnCallerContext(VertxTestContext testContext) {
+    caller.assertCompletesOnCallerContext(ctx -> client.getObjectStream(objectBucket, "stream-object"))
+      .compose(stream -> caller.assertBoundToCallerContext(ctx -> stream.collect(BUFFERS)))
+      .onComplete(testContext.succeeding(body -> testContext.verify(() -> {
+        assertArrayEquals(streamContent, body.getBytes());
+        testContext.completeNow();
+      })));
+  }
+
+  @Test
+  void collectFailureCompletesOnCallerContext(VertxTestContext testContext) {
+    consumeCutOffStream(stream -> stream.collect(BUFFERS))
+      .onComplete(testContext.failing(e -> testContext.verify(() -> {
+        assertCutOff(e);
+        testContext.completeNow();
+      })));
+  }
+
+  @Test
+  void pipeToCompletesOnCallerContext(VertxTestContext testContext) {
+    BufferSink sink = new BufferSink();
+    caller.assertCompletesOnCallerContext(ctx -> client.getObjectStream(objectBucket, "stream-object"))
+      .compose(stream -> caller.assertBoundToCallerContext(ctx -> stream.pipeTo(sink)))
+      .onComplete(testContext.succeeding(v -> testContext.verify(() -> {
+        assertArrayEquals(streamContent, sink.received().getBytes());
+        testContext.completeNow();
+      })));
+  }
+
+  /**
+   * The destination is the response of a server in another verticle, which completes its
+   * {@code end()} on its connection's context: the pipe's Future still completes on the caller's.
+   */
+  @Test
+  void pipeToAnotherVerticlesHttpServerResponseCompletesOnCallerContext(VertxTestContext testContext) {
+    ResponseServer server = new ResponseServer();
+    HttpClient http = vertx.createHttpClient();
+    vertx.deployVerticle(server)
+      .compose(deployment -> {
+        Future<Buffer> received = http.request(HttpMethod.GET, server.port, "localhost", "/")
+          .compose(request -> request.send())
+          .compose(HttpClientResponse::body);
+        return server.response.future().compose(response -> caller
+            .assertCompletesOnCallerContext(ctx -> client.getObjectStream(objectBucket, "stream-object"))
+            .compose(stream -> caller.assertBoundToCallerContext(ctx -> stream.pipeTo(response))))
+          .compose(v -> received)
+          .eventually(() -> vertx.undeploy(deployment));
+      })
+      .eventually(http::close)
+      .onComplete(testContext.succeeding(body -> testContext.verify(() -> {
+        assertArrayEquals(streamContent, body.getBytes());
+        testContext.completeNow();
+      })));
+  }
+
+  @Test
+  void pipeToFailureCompletesOnCallerContext(VertxTestContext testContext) {
+    consumeCutOffStream(stream -> stream.pipeTo(new BufferSink()))
+      .onComplete(testContext.failing(e -> testContext.verify(() -> {
+        assertCutOff(e);
+        testContext.completeNow();
+      })));
+  }
+
+  @Test
+  void pipeCompletesOnCallerContext(VertxTestContext testContext) {
+    BufferSink sink = new BufferSink();
+    caller.assertCompletesOnCallerContext(ctx -> client.getObjectStream(objectBucket, "stream-object"))
+      .compose(stream -> caller.assertBoundToCallerContext(ctx -> stream.pipe().to(sink)))
+      .onComplete(testContext.succeeding(v -> testContext.verify(() -> {
+        assertArrayEquals(streamContent, sink.received().getBytes());
+        testContext.completeNow();
+      })));
+  }
+
+  /**
+   * Consumes, as the caller, the object stream of a stub server whose response announces 1024
+   * bytes and sends none: it closes the connection once {@code consume} has been called, so the
+   * Future that {@code consume} returns fails with the cut-off.
+   */
+  private <T> Future<T> consumeCutOffStream(Function<S3ObjectStream, Future<T>> consume) {
+    Promise<Void> consuming = Promise.promise();
+    return vertx.createHttpServer()
+      .requestHandler(request -> request.response().putHeader("Content-Length", "1024").writeHead()
+        .onComplete(head -> consuming.future().onComplete(v -> request.connection().close())))
+      .listen(0, "localhost")
+      .compose(server -> {
+        S3Client stub = S3Client.create(vertx, new S3ClientOptions()
+          .setEndpoint("http://localhost:" + server.actualPort())
+          .setRegion("test-west-1")
+          .setCredentials(new S3Credentials("AKIDEXAMPLE", "secret")));
+        return caller.assertCompletesOnCallerContext(ctx -> stub.getObjectStream("bucket", "key"))
+          .compose(stream -> caller.assertBoundToCallerContext(ctx -> {
+            Future<T> consumed = consume.apply(stream);
+            consuming.complete();
+            return consumed;
+          }))
+          .eventually(() -> stub.close().eventually(server::close));
+      });
+  }
+
+  private static void assertCutOff(Throwable e) {
+    assertInstanceOf(S3ClientException.class, e, () -> "expected the cut-off, got " + e);
+    assertTrue(e.getMessage().startsWith("The object stream failed"), e.getMessage());
   }
 
   @Test
@@ -453,5 +579,59 @@ abstract class S3ClientContextTestBase {
       .setEndpoint(backend.endpoint().toString())
       .setRegion(backend.region())
       .setCredentials(new S3Credentials(backend.accessKey(), backend.secretKey()));
+  }
+
+  /** An HTTP server in a verticle of its own; the (chunked) response to its first request is the destination. */
+  private static final class ResponseServer extends VerticleBase {
+    final Promise<HttpServerResponse> response = Promise.promise();
+    volatile int port;
+
+    @Override
+    public Future<?> start() {
+      return vertx.createHttpServer()
+        .requestHandler(request -> response.tryComplete(request.response().setChunked(true)))
+        .listen(0, "localhost")
+        .onSuccess(server -> port = server.actualPort());
+    }
+  }
+
+  /** A destination that keeps what it is given, completing every write and its end at once. */
+  private static final class BufferSink implements WriteStream<Buffer> {
+    private final Buffer received = Buffer.buffer();
+
+    synchronized Buffer received() {
+      return received.copy();
+    }
+
+    @Override
+    public synchronized Future<Void> write(Buffer data) {
+      received.appendBuffer(data);
+      return Future.succeededFuture();
+    }
+
+    @Override
+    public Future<Void> end() {
+      return Future.succeededFuture();
+    }
+
+    @Override
+    public WriteStream<Buffer> exceptionHandler(Handler<Throwable> handler) {
+      return this;
+    }
+
+    @Override
+    public WriteStream<Buffer> setWriteQueueMaxSize(int maxSize) {
+      return this;
+    }
+
+    @Override
+    public boolean writeQueueFull() {
+      return false;
+    }
+
+    @Override
+    public WriteStream<Buffer> drainHandler(Handler<Void> handler) {
+      return this;
+    }
   }
 }

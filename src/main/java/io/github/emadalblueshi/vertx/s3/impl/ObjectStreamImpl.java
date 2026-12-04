@@ -10,6 +10,8 @@ import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClientResponse;
+import io.vertx.core.streams.Pipe;
+import io.vertx.core.streams.WriteStream;
 
 /**
  * {@link S3ObjectStream} over a paused {@link HttpClientResponse}.
@@ -19,6 +21,12 @@ import io.vertx.core.http.HttpClientResponse;
  * forwarded to the user's handlers on the response's context, which is the context that called
  * {@code getObjectStream} (the transport issues the request there). Backpressure
  * ({@code pause}/{@code resume}/{@code fetch}) goes straight to the response.
+ * <p>
+ * {@code pipeTo}, {@code collect} and {@code pipe} are overridden: {@code ReadStream}'s defaults
+ * build their Futures on context-less promises, so a pipe's would complete wherever its
+ * destination completes {@code end()} (an {@code HttpServerResponse}'s on its connection's
+ * context), and a listener attached to a complete one would run on the attaching thread. Their
+ * Futures are bound to the context that calls them, as {@link #cancel()}'s is (Vert.x rule 3).
  * <p>
  * At most one terminal event is delivered: end, failure, or the cancellation failure.
  */
@@ -96,9 +104,21 @@ final class ObjectStreamImpl implements S3ObjectStream {
   /** Like {@code pipeTo}, consumes the whole stream, so it also resumes it (it is handed out paused). */
   @Override
   public <R, A> Future<R> collect(Collector<Buffer, A, R> collector) {
-    Future<R> result = S3ObjectStream.super.collect(collector);
+    ContextSupport.Caller caller = ContextSupport.capture(vertx);
+    Future<R> result = caller.bind(S3ObjectStream.super.collect(collector));
     resume();
     return result;
+  }
+
+  @Override
+  public Future<Void> pipeTo(WriteStream<Buffer> dst) {
+    ContextSupport.Caller caller = ContextSupport.capture(vertx);
+    return caller.bind(S3ObjectStream.super.pipeTo(dst));
+  }
+
+  @Override
+  public Pipe<Buffer> pipe() {
+    return new BoundPipe(S3ObjectStream.super.pipe());
   }
 
   @Override
@@ -170,5 +190,44 @@ final class ObjectStreamImpl implements S3ObjectStream {
 
   private static S3ClientException cancelledException() {
     return new S3ClientException("The object stream was cancelled", null);
+  }
+
+  /** {@code ReadStream}'s pipe, with the Future of {@code to} bound to the context that calls it. */
+  private final class BoundPipe implements Pipe<Buffer> {
+
+    private final Pipe<Buffer> pipe;
+
+    BoundPipe(Pipe<Buffer> pipe) {
+      this.pipe = pipe;
+    }
+
+    @Override
+    public Pipe<Buffer> endOnFailure(boolean end) {
+      pipe.endOnFailure(end);
+      return this;
+    }
+
+    @Override
+    public Pipe<Buffer> endOnSuccess(boolean end) {
+      pipe.endOnSuccess(end);
+      return this;
+    }
+
+    @Override
+    public Pipe<Buffer> endOnComplete(boolean end) {
+      pipe.endOnComplete(end);
+      return this;
+    }
+
+    @Override
+    public Future<Void> to(WriteStream<Buffer> dst) {
+      ContextSupport.Caller caller = ContextSupport.capture(vertx);
+      return caller.bind(pipe.to(dst));
+    }
+
+    @Override
+    public void close() {
+      pipe.close();
+    }
   }
 }

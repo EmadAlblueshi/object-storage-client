@@ -1483,6 +1483,34 @@ part uploads. Design decisions (owner, 2026-11-22):
     the failure test failed; with `setTimer` instead of `Vertx.timer`, the close-then-undeploy test
     failed, the close never completing, which no other test showed.
   - Those five tests join the internal API re-check on every Vert.x bump (AGENTS.md).
+- **Known bug in `1.0.0-RC.1`: `S3ObjectStream.pipeTo` and `collect` returned context-less
+  Futures** (owner decision, 2026-12-05: a library bug against Vert.x rule 3, fixed at its root
+  in its own step, after the docs step and before the release commit).
+  - What happened: `S3ObjectStream` inherits `pipeTo`, `collect` and `pipe` from Vert.x's
+    `ReadStream`, whose defaults build their Futures on context-less promises. A pipe's Future
+    completed wherever the destination completed `end()`: an `HttpServerResponse` of another
+    verticle completed it on that server connection's context. And once complete, each of these
+    Futures ran a listener on whatever thread attached it. The rule-3 guard scans main sources,
+    where inherited methods don't appear, and the context tests used `collect` only inside a
+    composition, which completes on the context of the Future it starts from.
+  - Fixed in `1.0.0-RC.2`: `ObjectStreamImpl` overrides `pipeTo` and `collect`, and `pipe`, whose
+    `to` it wraps, binding their Futures to the context that calls them, as `cancel()`'s already
+    was. The finding named `pipeTo` and `collect`; `pipe` had the same defect.
+  - Tests: the context suites (all four caller kinds) run `collect`, `pipeTo` and `pipe().to`
+    against Silo, `pipeTo` also to the response of a server in another verticle, and `collect`
+    and `pipeTo` on a stub that announces 1024 bytes and closes the connection once they are
+    called. Each checks the Future itself with the harness's new binding check
+    (`CallerContext.assertBoundToCallerContext`): once the Future is complete, a listener attached
+    from a plain thread must run on the context it completed on, which a Future built on a
+    context-less promise never does, whatever the timing. The harness's self-tests check that a
+    bound Future passes it and that two context-less ones fail it, one completed on the caller's
+    context and one already complete. A second rule-3 guard (`PackagePolicyTest`) fails when an
+    impl class doesn't override a default method returning a `Future` or a `Pipe` that its API
+    interfaces inherit from Vert.x. Scratch control, with `ObjectStreamImpl` as before: all 24 new
+    context tests failed on JDK 21, the server-response ones of the three verticle kinds at the
+    first listener, which ran on the server's event loop, the others at the listener attached
+    from a plain thread, which ran on that thread; the new guard failed for `pipe` and `pipeTo`
+    (`collect` was already overridden, to resume the stream: only the context tests catch it).
 - **`S3ClientException.isRequestSent()`, `1.0.0-RC.3`** (owner decision, 2026-12-04): an
   `S3ClientException` means either that nothing was sent (an argument check, a closed client) or
   that the request was sent and the outcome is unknown (a lost connection, an idle timeout, a

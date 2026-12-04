@@ -97,6 +97,11 @@ abstract class ContextHarnessSelfTestBase {
   }
 
   @Test
+  void boundFuturePassesTheBindingCheck(VertxTestContext testContext) {
+    expectValue(caller.assertBoundToCallerContext(ctx -> vertx.timer(20).map(v -> "ok")), "ok", testContext);
+  }
+
+  @Test
   void operationFailureIsPropagatedUnchanged(VertxTestContext testContext) {
     caller.assertCompletesOnCallerContext(ctx -> Future.failedFuture(new IllegalStateException("boom")))
       .onComplete(testContext.failing(err -> testContext.verify(() -> {
@@ -155,6 +160,21 @@ abstract class ContextHarnessSelfTestBase {
       afterCurrentCallerTask(ctx, () -> other.runOnContext(v -> promise.complete("wrong")));
       return promise.future();
     }), "expected the caller's", testContext);
+  }
+
+  @Test
+  void contextLessFutureCompletedOnTheCallersContextFailsTheBindingCheck(VertxTestContext testContext) {
+    expectViolation(caller.assertBoundToCallerContext(ctx -> {
+      Promise<String> promise = Promise.promise();
+      owner(ctx).runOnContext(v -> promise.complete("wrong"));
+      return promise.future();
+    }), "the Future isn't bound to a context", testContext);
+  }
+
+  @Test
+  void alreadyCompletedContextLessFutureFailsTheBindingCheck(VertxTestContext testContext) {
+    expectViolation(caller.assertBoundToCallerContext(ctx -> Future.succeededFuture("wrong")),
+      "the Future isn't bound to a context", testContext);
   }
 
   @Test

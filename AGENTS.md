@@ -445,7 +445,10 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   consume. That includes a failed `pipeTo` and, for an `HttpServerResponse`, the response's close
   handler: `send(stream)` doesn't notice a disconnected HTTP client until a write fails (Vert.x's
   pipe doesn't watch the destination), and on a write failure Vert.x resumes the stream and drains
-  the object.
+  the object. `ReadStream`'s `pipeTo`, `collect` and `pipe` build their Futures on context-less
+  promises, so a pipe's would complete wherever its destination completes `end()`:
+  `ObjectStreamImpl` overrides all three (the pipe's `to` through a wrapper) and binds their
+  Futures to the context that calls them, as `cancel()`'s is.
 - CopyObject (owner decisions, 2026-12-04): one request, no UploadPartCopy, within a bucket or
   between buckets of the same account and region. `x-amz-copy-source` is `/bucket/key`, the key
   encoded as in a request path, and signed. Checked before any request, with an
@@ -598,11 +601,17 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   `Vertx.currentContext()` inside every callback / Future completion is the same instance as
   the context captured before the call. Cover failures as well as successes.
 - The harness complements the context-bound-Futures rule (Vert.x rule 3) but can't replace it.
-  It can't detect timing-dependent violations: if a Future is already complete when the harness
-  attaches its listener, the listener runs synchronously on the caller's thread and the check
-  passes, even if the implementation used a context-less promise. Review and the rule-3 guard
-  test in `PackagePolicyTest` enforce rule 3. The guard scans main sources for context-less
-  Future factories and confines `io.vertx.core.internal` to `impl.ContextSupport`.
+  Its completion check can't detect timing-dependent violations: if a Future is already complete
+  when the harness attaches its listener, the listener runs synchronously on the caller's thread
+  and the check passes, even if the implementation used a context-less promise. Its binding check
+  (`assertBoundToCallerContext`) can, for the one Future it is given: once that is complete, a
+  listener attached from a plain thread must run on the context it completed on, which a
+  context-less promise never does. The context tests of `collect`, `pipeTo` and `pipe` use it: a
+  composition around their Futures would complete on the context of the Future it starts from.
+  Review and the rule-3 guard tests in `PackagePolicyTest` enforce rule 3. One scans main sources
+  for context-less Future factories and confines `io.vertx.core.internal` to `impl.ContextSupport`;
+  the other checks that impl classes override every default method returning a `Future` or a
+  `Pipe` that their API interfaces inherit from Vert.x, which no source scan sees.
 - Virtual-thread tests are tagged `@Tag("virtual-threads")`. They are excluded only in the JDK 11 job.
 - Test code compiles with `--release 11`, same as main. Virtual-thread verticles are deployed
   through the Vert.x API only (`ThreadingModel.VIRTUAL_THREAD`), never through JDK

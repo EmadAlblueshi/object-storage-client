@@ -39,7 +39,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import io.vertx.codegen.annotations.VertxGen;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
+import io.vertx.core.streams.Pipe;
 
 /**
  * Enforces the package layout rules in AGENTS.md on the compiled main classes:
@@ -259,6 +261,43 @@ class PackagePolicyTest {
         violations.add(CONTEXT_HELPER + ": no longer uses " + type + "; remove it from ALLOWED_INTERNAL_TYPES");
       }
     }
+    assertTrue(violations.isEmpty(), () -> "Rule-3 guard violations:\n" + String.join("\n", violations));
+  }
+
+  /**
+   * Rule-3 guard, for what the source scan can't see: a default method that an API interface
+   * inherits from Vert.x, such as {@code ReadStream}'s {@code pipeTo}, {@code collect} and
+   * {@code pipe} (whose {@code to} returns one), builds its Future on a context-less promise. Every
+   * impl class overrides each such method, returning a {@code Future} or a {@code Pipe}, of the API
+   * interfaces it implements.
+   */
+  @Test
+  void rule3GuardInheritedFutureMethodsAreOverridden() throws NoSuchMethodException {
+    List<String> violations = new ArrayList<>();
+    int checked = 0;
+    for (Class<?> api : mainClasses) {
+      if (!api.isInterface() || !api.getPackageName().equals(API)) {
+        continue;
+      }
+      for (Class<?> type : mainClasses) {
+        if (type.isInterface() || !isImpl(type.getName()) || !api.isAssignableFrom(type)) {
+          continue;
+        }
+        for (Method method : api.getMethods()) {
+          Class<?> returned = method.getReturnType();
+          if (method.isDefault() && !method.getDeclaringClass().getPackageName().startsWith(API)
+            && (Future.class.isAssignableFrom(returned) || Pipe.class.isAssignableFrom(returned))) {
+            checked++;
+            Class<?> declaring = type.getMethod(method.getName(), method.getParameterTypes()).getDeclaringClass();
+            if (declaring.isInterface()) {
+              violations.add(type.getName() + " inherits " + declaring.getName() + "." + method.getName()
+                + "(), whose Future is context-less");
+            }
+          }
+        }
+      }
+    }
+    assertTrue(checked > 0, "found no inherited method returning a Future or a Pipe; the guard checks nothing");
     assertTrue(violations.isEmpty(), () -> "Rule-3 guard violations:\n" + String.join("\n", violations));
   }
 
