@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import io.github.emadalblueshi.vertx.s3.S3Bucket;
+import io.github.emadalblueshi.vertx.s3.S3CopyObjectResult;
 import io.github.emadalblueshi.vertx.s3.S3ListBucketsResult;
 import io.github.emadalblueshi.vertx.s3.S3ListObjectsResult;
 import io.github.emadalblueshi.vertx.s3.S3ListedObject;
@@ -110,18 +111,49 @@ final class ResponseParsers {
    * @throws XmlParseException if the body is not a valid CompleteMultipartUpload response
    */
   static String completeMultipartUpload(S3Response response) {
-    Buffer body = withoutLeadingWhitespace(response.body);
-    XmlElement root = S3Xml.parse(body);
-    if ("Error".equals(root.name())) {
-      throw ErrorMapper.toException(new S3Response(response.statusCode, response.statusMessage, response.headers, body,
-        response.redaction));
-    }
+    XmlElement root = resultOrError(response);
     expectRoot(root, "CompleteMultipartUploadResult");
     String etag = emptyToNull(root.childText("ETag"));
     if (etag == null) {
       throw new XmlParseException("<CompleteMultipartUploadResult> without <ETag>");
     }
     return etag;
+  }
+
+  /**
+   * The copy's {@code ETag} and {@code LastModified} from a {@code CopyObjectResult}; other
+   * elements (e.g. checksums) are ignored. As with CompleteMultipartUpload, S3 can report a failure
+   * after it has started a {@code 200} response: leading whitespace is ignored, and an
+   * {@code <Error>} document becomes an {@link S3ServiceException} with the response's status code.
+   *
+   * @throws S3ServiceException if the body is an {@code <Error>} document
+   * @throws XmlParseException if the body is not a valid CopyObject response
+   */
+  static S3CopyObjectResult copyObject(S3Response response) {
+    XmlElement root = resultOrError(response);
+    expectRoot(root, "CopyObjectResult");
+    String etag = emptyToNull(root.childText("ETag"));
+    Instant lastModified = instant(root.childText("LastModified"));
+    if (etag == null || lastModified == null) {
+      throw new XmlParseException("<CopyObjectResult> without <ETag> or <LastModified>");
+    }
+    return new S3CopyObjectResult().setEtag(etag).setLastModified(lastModified);
+  }
+
+  /**
+   * The root element of a result that S3 can replace with an {@code <Error>} document after it has
+   * started a {@code 200} response, possibly padding the body with whitespace while it works:
+   * leading whitespace is ignored, and an {@code <Error>} root is thrown as an
+   * {@link S3ServiceException} with the response's status code.
+   */
+  private static XmlElement resultOrError(S3Response response) {
+    Buffer body = withoutLeadingWhitespace(response.body);
+    XmlElement root = S3Xml.parse(body);
+    if ("Error".equals(root.name())) {
+      throw ErrorMapper.toException(new S3Response(response.statusCode, response.statusMessage, response.headers, body,
+        response.redaction));
+    }
+    return root;
   }
 
   /** One page of a {@code ListPartsResult}. */

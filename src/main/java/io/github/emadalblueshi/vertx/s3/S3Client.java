@@ -281,6 +281,72 @@ public interface S3Client {
   Future<Void> deleteObject(String bucket, String key);
 
   /**
+   * Copies an object on the server (CopyObject), in one request: within a bucket or between two
+   * buckets of the same account and region, without the data passing through the client. The copy
+   * keeps the source's metadata (see
+   * {@link #copyObject(String, String, String, String, S3CopyObjectOptions)} to replace it), and
+   * replaces any object at the destination key.
+   * <p>
+   * One request copies up to 5 GiB, S3's limit for a single copy. The source's size isn't checked
+   * first: a larger source fails with the server's error. Bucket names and keys are checked as for
+   * {@link #putObject(String, String, Buffer)}, before any request; a source bucket with dots works
+   * with every addressing style, as it is only named in a header. Copying an object onto itself
+   * only changes its metadata, so it needs {@link S3MetadataDirective#REPLACE}: without it, the copy
+   * fails with an {@link S3ClientException} before any request.
+   * <p>
+   * A missing source object fails with an {@link S3ServiceException} {@code NoSuchKey} (404), and a
+   * missing source or destination bucket with {@code NoSuchBucket} (404): servers differ in which
+   * of the two buckets the error names. S3 can report a failure after it has started a {@code 200}
+   * response: such a response fails with an {@link S3ServiceException} whose status code is
+   * {@code 200}. An error answered by the server means that nothing was copied. A proxy or load
+   * balancer in front of the server can also answer, with a {@code 502}, {@code 503} or {@code 504}
+   * and no S3 error code, while the copy goes on: treat that as an unknown outcome.
+   * <p>
+   * If the request was sent but no result could be read (the connection failed, an idle timeout
+   * expired, the client was closed, the response was unreadable), the Future fails with an
+   * {@link S3ClientException}, and the copy may or may not have been made. A large copy may send
+   * nothing until it is done, so an {@code HttpClientOptions} idle timeout shorter than the copy
+   * ends it this way. To find out, read the destination with {@link #headObject}. An older object
+   * may already have been there: compare the destination's {@code ETag} and {@code Last-Modified}
+   * with their values from before the copy, or its {@code ETag} with the source's. The copy of an
+   * object uploaded in one request usually has the source's {@code ETag}; for a multipart source,
+   * some servers give the copy a new {@code ETag} (MinIO-compatible ones, for example), while
+   * others keep the source's (Ceph RGW).
+   *
+   * @param sourceBucket the bucket of the object to copy
+   * @param sourceKey the key of the object to copy
+   * @param destinationBucket the bucket of the copy
+   * @param destinationKey the key of the copy
+   * @return the copy's {@code ETag} and modification time
+   */
+  Future<S3CopyObjectResult> copyObject(String sourceBucket, String sourceKey, String destinationBucket,
+                                        String destinationKey);
+
+  /**
+   * As {@link #copyObject(String, String, String, String)}, keeping or replacing the source's
+   * metadata.
+   * <p>
+   * With {@link S3MetadataDirective#COPY}, the default, the copy keeps the source's metadata; a
+   * content type or user metadata in the options fails with an {@link S3ClientException} before any
+   * request, as servers would silently ignore them. With {@link S3MetadataDirective#REPLACE}, the
+   * copy's metadata comes from the options alone, none of it from the source: their content type,
+   * or else the server's default (usually {@code binary/octet-stream}), and their user metadata,
+   * checked as for {@link #putObject(String, String, Buffer, S3PutObjectOptions)}. Copying an object
+   * onto itself with {@code REPLACE} changes its metadata in place.
+   *
+   * @param sourceBucket the bucket of the object to copy
+   * @param sourceKey the key of the object to copy
+   * @param destinationBucket the bucket of the copy
+   * @param destinationKey the key of the copy
+   * @param options the metadata directive, content type and user metadata; {@code null} keeps the
+   *     source's metadata
+   * @return the copy's {@code ETag} and modification time
+   * @see #copyObject(String, String, String, String)
+   */
+  Future<S3CopyObjectResult> copyObject(String sourceBucket, String sourceKey, String destinationBucket,
+                                        String destinationKey, @Nullable S3CopyObjectOptions options);
+
+  /**
    * Starts a multipart upload (CreateMultipartUpload), for a large object whose parts are then
    * uploaded separately, typically by a browser or mobile app through
    * {@link S3Presigner#presignUploadPart presigned part URLs}, and in parallel or resumed later.

@@ -11,9 +11,12 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import io.github.emadalblueshi.vertx.s3.S3CopyObjectResult;
 import io.github.emadalblueshi.vertx.s3.S3ListBucketsResult;
 import io.github.emadalblueshi.vertx.s3.S3ListObjectsResult;
 import io.github.emadalblueshi.vertx.s3.S3ListedObject;
+import io.github.emadalblueshi.vertx.s3.S3ServiceException;
+import io.vertx.core.MultiMap;
 import io.vertx.core.buffer.Buffer;
 
 class ResponseParsersTest {
@@ -124,5 +127,63 @@ class ResponseParsersTest {
       "<ListBucketResult><Contents><Size>1</Size></Contents></ListBucketResult>")));
     assertThrows(XmlParseException.class, () -> ResponseParsers.listObjects(Buffer.buffer(
       "<ListBucketResult><Contents><Key>k</Key><Size>big</Size></Contents></ListBucketResult>")));
+  }
+
+  // --- CopyObject ---
+
+  @Test
+  void copyResultAsSiloAndCephWriteIt() {
+    // A newline after the declaration, milliseconds, checksum elements (Silo)
+    S3CopyObjectResult silo = ResponseParsers.copyObject(response(200, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      + "<CopyObjectResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LastModified>2026-12-04T12:46:05.834Z"
+      + "</LastModified><ETag>&#34;004e80087a88f1e39b2d3c8b7bf504a6&#34;</ETag><ChecksumCRC64NVME>xB4JY41ZLJs="
+      + "</ChecksumCRC64NVME><ChecksumType>FULL_OBJECT</ChecksumType></CopyObjectResult>"));
+    assertEquals("\"004e80087a88f1e39b2d3c8b7bf504a6\"", silo.getEtag());
+    assertEquals(Instant.parse("2026-12-04T12:46:05.834Z"), silo.getLastModified());
+    // Whole seconds and a multipart ETag (Ceph RGW)
+    S3CopyObjectResult ceph = ResponseParsers.copyObject(response(200, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      + "<CopyObjectResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LastModified>2026-12-04T12:45:29.000Z"
+      + "</LastModified><ETag>&quot;6997871fd07b1f02db5a9a34cbdcbbf9-3&quot;</ETag></CopyObjectResult>"));
+    assertEquals("\"6997871fd07b1f02db5a9a34cbdcbbf9-3\"", ceph.getEtag());
+    assertEquals(Instant.parse("2026-12-04T12:45:29Z"), ceph.getLastModified());
+  }
+
+  @Test
+  void copyResultAfterWhitespacePadding() {
+    S3CopyObjectResult result = ResponseParsers.copyObject(response(200, "\n \r\n\t  <?xml version=\"1.0\"?>"
+      + "<CopyObjectResult><ETag>\"e\"</ETag><LastModified>2026-12-04T12:45:29.000Z</LastModified></CopyObjectResult>"));
+    assertEquals("\"e\"", result.getEtag());
+  }
+
+  /** S3 can fail a copy after starting a 200 response: the body is then an error document. */
+  @Test
+  void copyErrorInsideA200ResponseIsAServiceException() {
+    S3ServiceException e = assertThrows(S3ServiceException.class, () -> ResponseParsers.copyObject(response(200,
+      "   \n<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>InternalError</Code><Message>We encountered an "
+        + "internal error. Please try again.</Message><RequestId>req-1</RequestId><HostId>host-1</HostId></Error>")));
+    assertEquals(200, e.getStatusCode());
+    assertEquals("InternalError", e.getErrorCode());
+    assertEquals("req-1", e.getRequestId());
+    assertEquals("host-1", e.getHostId());
+  }
+
+  @Test
+  void invalidCopyResultsAreRejected() {
+    String[] invalid = {
+      "<CopyObjectResult><LastModified>2026-12-04T12:45:29.000Z</LastModified></CopyObjectResult>",
+      "<CopyObjectResult><ETag></ETag><LastModified>2026-12-04T12:45:29.000Z</LastModified></CopyObjectResult>",
+      "<CopyObjectResult><ETag>\"e\"</ETag></CopyObjectResult>",
+      "<CopyObjectResult><ETag>\"e\"</ETag><LastModified>yesterday</LastModified></CopyObjectResult>",
+      "<CompleteMultipartUploadResult><ETag>\"e\"</ETag></CompleteMultipartUploadResult>",
+      "<CopyObjectResult><ETag>\"e\"</ETag><LastModified>2026-12-04T12:45:29.000Z</LastModified>",
+      "",
+      "  \n "};
+    for (String body : invalid) {
+      assertThrows(XmlParseException.class, () -> ResponseParsers.copyObject(response(200, body)), body);
+    }
+  }
+
+  private static S3Response response(int status, String body) {
+    return new S3Response(status, "OK", MultiMap.caseInsensitiveMultiMap(), Buffer.buffer(body), Redaction.NONE);
   }
 }

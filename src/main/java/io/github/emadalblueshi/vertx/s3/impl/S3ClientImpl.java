@@ -14,6 +14,8 @@ import io.github.emadalblueshi.vertx.s3.S3ClientException;
 import io.github.emadalblueshi.vertx.s3.S3ClientOptions;
 import io.github.emadalblueshi.vertx.s3.S3Exception;
 import io.github.emadalblueshi.vertx.s3.S3CompletedPart;
+import io.github.emadalblueshi.vertx.s3.S3CopyObjectOptions;
+import io.github.emadalblueshi.vertx.s3.S3CopyObjectResult;
 import io.github.emadalblueshi.vertx.s3.S3ListBucketsResult;
 import io.github.emadalblueshi.vertx.s3.S3ListObjectsOptions;
 import io.github.emadalblueshi.vertx.s3.S3ListObjectsResult;
@@ -314,6 +316,39 @@ public final class S3ClientImpl implements S3Client {
   }
 
   @Override
+  public Future<S3CopyObjectResult> copyObject(String sourceBucket, String sourceKey, String destinationBucket,
+                                               String destinationKey) {
+    return copyObject(sourceBucket, sourceKey, destinationBucket, destinationKey, null);
+  }
+
+  @Override
+  public Future<S3CopyObjectResult> copyObject(String sourceBucket, String sourceKey, String destinationBucket,
+                                               String destinationKey, S3CopyObjectOptions options) {
+    ContextSupport.Caller caller = ContextSupport.capture(vertx);
+    String problem = copyProblem(sourceBucket, sourceKey, destinationBucket, destinationKey);
+    List<Map.Entry<String, String>> headers = null;
+    if (problem == null) {
+      try {
+        headers = ObjectRequests.copyHeaders(sourceBucket, sourceKey, destinationBucket, destinationKey, options);
+      } catch (IllegalArgumentException e) {
+        problem = e.getMessage();
+      }
+    }
+    List<Map.Entry<String, String>> copyHeaders = headers;
+    return call(caller, problem, () -> transport.execute(caller,
+        S3Request.object(HttpMethod.PUT, destinationBucket, destinationKey, copyHeaders, null)))
+      .compose(response -> {
+        try {
+          return caller.succeeded(ResponseParsers.copyObject(response));
+        } catch (S3ServiceException e) {
+          return caller.failed(e);
+        } catch (XmlParseException e) {
+          return caller.failed(new S3ClientException("Invalid CopyObject response: " + e.getMessage(), e));
+        }
+      });
+  }
+
+  @Override
   public Future<String> createMultipartUpload(String bucket, String key, S3PutObjectOptions options) {
     ContextSupport.Caller caller = ContextSupport.capture(vertx);
     String problem = objectProblem(bucket, key);
@@ -575,6 +610,22 @@ public final class S3ClientImpl implements S3Client {
   private String objectProblem(String bucket, String key) {
     String problem = BucketNames.problem(bucket, config);
     return problem != null ? problem : ObjectRequests.keyProblem(key);
+  }
+
+  /**
+   * The names of a copy. The source bucket is checked by the general rules only: it is named in a
+   * header, never in the host, so the addressing style doesn't matter.
+   */
+  private String copyProblem(String sourceBucket, String sourceKey, String destinationBucket, String destinationKey) {
+    String problem = BucketNames.problem(sourceBucket, true, config.tls);
+    if (problem == null) {
+      problem = ObjectRequests.keyProblem(sourceKey);
+    }
+    if (problem != null) {
+      return "Source: " + problem;
+    }
+    problem = objectProblem(destinationBucket, destinationKey);
+    return problem == null ? null : "Destination: " + problem;
   }
 
   private String uploadProblem(String bucket, String key, String uploadId) {

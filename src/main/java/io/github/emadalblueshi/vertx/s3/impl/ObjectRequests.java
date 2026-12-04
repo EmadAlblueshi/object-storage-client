@@ -16,7 +16,9 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import io.github.emadalblueshi.vertx.s3.S3CopyObjectOptions;
 import io.github.emadalblueshi.vertx.s3.S3ListObjectsOptions;
+import io.github.emadalblueshi.vertx.s3.S3MetadataDirective;
 import io.github.emadalblueshi.vertx.s3.S3ObjectMetadata;
 import io.github.emadalblueshi.vertx.s3.S3PutObjectOptions;
 import io.vertx.core.MultiMap;
@@ -29,6 +31,10 @@ import io.vertx.core.http.HttpHeaders;
 final class ObjectRequests {
 
   static final String META_PREFIX = "x-amz-meta-";
+  /** Names a copy's source object. */
+  static final String COPY_SOURCE = "x-amz-copy-source";
+  /** Tells a copy what to do with the source's metadata; S3's default is {@code COPY}. */
+  static final String METADATA_DIRECTIVE = "x-amz-metadata-directive";
 
   private static final int MAX_KEY_BYTES = 1024;
   private static final Pattern RANGE = Pattern.compile("bytes=(?:(\\d{1,18})-(\\d{0,18})|-(\\d{1,18}))");
@@ -133,18 +139,58 @@ final class ObjectRequests {
 
   /** The PutObject headers for {@code options} ({@code null} means none); throws {@link IllegalArgumentException} with the problem. */
   static List<Map.Entry<String, String>> putHeaders(S3PutObjectOptions options) {
-    List<Map.Entry<String, String>> headers = new ArrayList<>();
     if (options == null) {
+      return new ArrayList<>();
+    }
+    return metadataHeaders(options.getContentType(), options.getUserMetadata());
+  }
+
+  /**
+   * The CopyObject headers: {@code x-amz-copy-source} and, with {@code REPLACE}, the directive,
+   * the content type and the user metadata ({@code null} options mean {@code COPY}). Throws
+   * {@link IllegalArgumentException} with the problem: a content type or user metadata with
+   * {@code COPY}, which servers would silently ignore, or a copy onto the source itself with
+   * {@code COPY}, which they reject.
+   */
+  static List<Map.Entry<String, String>> copyHeaders(String sourceBucket, String sourceKey, String destinationBucket,
+                                                     String destinationKey, S3CopyObjectOptions options) {
+    List<Map.Entry<String, String>> headers = new ArrayList<>();
+    headers.add(Map.entry(COPY_SOURCE, copySource(sourceBucket, sourceKey)));
+    if (options != null && options.getMetadataDirective() == S3MetadataDirective.REPLACE) {
+      headers.add(Map.entry(METADATA_DIRECTIVE, S3MetadataDirective.REPLACE.name()));
+      headers.addAll(metadataHeaders(options.getContentType(), options.getUserMetadata()));
       return headers;
     }
-    if (options.getContentType() != null) {
-      if (!isHeaderValue(options.getContentType())) {
+    if (options != null && (options.getContentType() != null || !options.getUserMetadata().isEmpty())) {
+      throw new IllegalArgumentException("A content type or user metadata needs the REPLACE metadata directive (with "
+        + "COPY, the copy keeps the source's)");
+    }
+    if (sourceBucket.equals(destinationBucket) && sourceKey.equals(destinationKey)) {
+      throw new IllegalArgumentException("Copying an object onto itself needs the REPLACE metadata directive");
+    }
+    return headers;
+  }
+
+  /**
+   * The {@code x-amz-copy-source} value: {@code /bucket/key}, the key encoded as in a request path
+   * (RFC 3986, slashes kept), so keys with spaces, {@code +}, {@code %}, {@code ?}, {@code #} or
+   * non-ASCII characters reach the server intact.
+   */
+  static String copySource(String bucket, String key) {
+    return "/" + bucket + "/" + S3SignatureV4.uriEncode(key, false);
+  }
+
+  /** The content type and user metadata headers; throws {@link IllegalArgumentException} with the problem. */
+  private static List<Map.Entry<String, String>> metadataHeaders(String contentType, Map<String, String> userMetadata) {
+    List<Map.Entry<String, String>> headers = new ArrayList<>();
+    if (contentType != null) {
+      if (!isHeaderValue(contentType)) {
         throw new IllegalArgumentException("The content type must be non-empty printable US-ASCII");
       }
-      headers.add(Map.entry(HttpHeaders.CONTENT_TYPE.toString(), options.getContentType()));
+      headers.add(Map.entry(HttpHeaders.CONTENT_TYPE.toString(), contentType));
     }
     Map<String, String> seen = new LinkedHashMap<>();
-    for (Map.Entry<String, String> entry : options.getUserMetadata().entrySet()) {
+    for (Map.Entry<String, String> entry : userMetadata.entrySet()) {
       String name = entry.getKey();
       if (name == null || !TOKEN.matcher(name).matches()) {
         throw new IllegalArgumentException("Invalid metadata name \"" + name + "\": use HTTP token characters "

@@ -14,7 +14,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import io.github.emadalblueshi.vertx.s3.S3CopyObjectOptions;
 import io.github.emadalblueshi.vertx.s3.S3ListObjectsOptions;
+import io.github.emadalblueshi.vertx.s3.S3MetadataDirective;
 import io.github.emadalblueshi.vertx.s3.S3ObjectMetadata;
 import io.github.emadalblueshi.vertx.s3.S3PutObjectOptions;
 import io.vertx.core.MultiMap;
@@ -173,5 +175,79 @@ class ObjectRequestsTest {
       ObjectRequests.listProblem(new S3ListObjectsOptions().setPrefix("a\uDC00")));
     assertEquals("The startAfter is not valid Unicode (unpaired surrogate)",
       ObjectRequests.listProblem(new S3ListObjectsOptions().setStartAfter("\uD800")));
+  }
+
+  // --- CopyObject ---
+
+  @Test
+  void copySourceEncodesTheKeyAsInAPath() {
+    assertEquals("/b/dir/sub%20dir/a%2Bb%25c%3Fd%23e.txt",
+      ObjectRequests.copySource("b", "dir/sub dir/a+b%c?d#e.txt"));
+    assertEquals("/b/%C3%BCn%C3%AFc%C3%B8d%C3%A9/%E6%96%87%E4%BB%B6",
+      ObjectRequests.copySource("b", "\u00fcn\u00efc\u00f8d\u00e9/\u6587\u4ef6"));
+    assertEquals("/b/symbols%20%26%3D%3B%3A%40%24%2C%27%28%29%2A%21~-_.",
+      ObjectRequests.copySource("b", "symbols &=;:@$,'()*!~-_."));
+    assertEquals("/b/percent%2520literal", ObjectRequests.copySource("b", "percent%20literal"),
+      "a literal % is encoded");
+    assertEquals("/b/a//b/", ObjectRequests.copySource("b", "a//b/"), "slashes are kept, as in a path");
+  }
+
+  @Test
+  void copyKeepingTheMetadataSendsOnlyTheSource() {
+    assertEquals(List.of(Map.entry("x-amz-copy-source", "/src/a%20b")),
+      ObjectRequests.copyHeaders("src", "a b", "dst", "a b", null));
+    assertEquals(List.of(Map.entry("x-amz-copy-source", "/src/a")),
+      ObjectRequests.copyHeaders("src", "a", "src", "b", new S3CopyObjectOptions()));
+  }
+
+  @Test
+  void copyReplacingTheMetadataSendsTheDirectiveContentTypeAndMetadata() {
+    assertEquals(List.of(Map.entry("x-amz-copy-source", "/src/a"), Map.entry("x-amz-metadata-directive", "REPLACE"),
+        Map.entry("content-type", "video/mp4"), Map.entry("x-amz-meta-title", "Clip")),
+      ObjectRequests.copyHeaders("src", "a", "dst", "b", new S3CopyObjectOptions()
+        .setMetadataDirective(S3MetadataDirective.REPLACE).setContentType("video/mp4")
+        .putUserMetadata("Title", "Clip")));
+    // Nothing given: the copy gets no user metadata, and the server's default content type
+    assertEquals(List.of(Map.entry("x-amz-copy-source", "/src/a"), Map.entry("x-amz-metadata-directive", "REPLACE")),
+      ObjectRequests.copyHeaders("src", "a", "dst", "b", new S3CopyObjectOptions()
+        .setMetadataDirective(S3MetadataDirective.REPLACE)));
+    // Onto itself: how an object's metadata is changed in place
+    assertEquals(List.of(Map.entry("x-amz-copy-source", "/b/k"), Map.entry("x-amz-metadata-directive", "REPLACE")),
+      ObjectRequests.copyHeaders("b", "k", "b", "k", new S3CopyObjectOptions()
+        .setMetadataDirective(S3MetadataDirective.REPLACE)));
+  }
+
+  @Test
+  void copyKeepingTheMetadataRejectsMetadataAndCopiesOntoItself() {
+    String needsReplace = "A content type or user metadata needs the REPLACE metadata directive (with COPY, the copy "
+      + "keeps the source's)";
+    assertEquals(needsReplace, assertThrows(IllegalArgumentException.class, () -> ObjectRequests.copyHeaders("b", "a",
+      "b", "c", new S3CopyObjectOptions().setContentType("text/plain"))).getMessage());
+    assertEquals(needsReplace, assertThrows(IllegalArgumentException.class, () -> ObjectRequests.copyHeaders("b", "a",
+      "b", "c", new S3CopyObjectOptions().putUserMetadata("k", "v"))).getMessage());
+    String ontoItself = "Copying an object onto itself needs the REPLACE metadata directive";
+    assertEquals(ontoItself, assertThrows(IllegalArgumentException.class,
+      () -> ObjectRequests.copyHeaders("b", "k", "b", "k", null)).getMessage());
+    assertEquals(ontoItself, assertThrows(IllegalArgumentException.class,
+      () -> ObjectRequests.copyHeaders("b", "k", "b", "k", new S3CopyObjectOptions())).getMessage());
+    // The same key in another bucket, or another key (keys are case-sensitive), is another object
+    assertEquals(1, ObjectRequests.copyHeaders("b", "k", "c", "k", null).size());
+    assertEquals(1, ObjectRequests.copyHeaders("b", "k", "b", "K", null).size());
+  }
+
+  @Test
+  void copyReplacingTheMetadataChecksItAsPutObjectDoes() {
+    assertEquals("The content type must be non-empty printable US-ASCII", assertThrows(IllegalArgumentException.class,
+      () -> ObjectRequests.copyHeaders("b", "a", "b", "c", new S3CopyObjectOptions()
+        .setMetadataDirective(S3MetadataDirective.REPLACE).setContentType("t\u00e9xt/plain"))).getMessage());
+    assertTrue(assertThrows(IllegalArgumentException.class, () -> ObjectRequests.copyHeaders("b", "a", "b", "c",
+        new S3CopyObjectOptions().setMetadataDirective(S3MetadataDirective.REPLACE).putUserMetadata("with space", "v")))
+      .getMessage().startsWith("Invalid metadata name"));
+    Map<String, String> duplicates = new LinkedHashMap<>();
+    duplicates.put("Name", "a");
+    duplicates.put("NAME", "b");
+    assertEquals("Duplicate metadata name \"name\" (names are case-insensitive)", assertThrows(
+      IllegalArgumentException.class, () -> ObjectRequests.copyHeaders("b", "a", "b", "c", new S3CopyObjectOptions()
+        .setMetadataDirective(S3MetadataDirective.REPLACE).setUserMetadata(duplicates))).getMessage());
   }
 }

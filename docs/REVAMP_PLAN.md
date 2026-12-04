@@ -1299,7 +1299,45 @@ part uploads. Design decisions (owner, 2026-11-22):
   - Docs: a manual section, a compiling example, the README, AGENTS.md and this plan.
   - Release: the release commit, its 8-hour soak, the `Release dry run` and `Ceph RGW` workflows
     on `master`, the tag `v1.0.0-RC.2`, then publishing.
-  - Status: design proposed on 2026-12-04, awaiting approval; nothing is implemented yet.
+  - Status: design approved on 2026-12-04 (owner decision), with these choices:
+    - A missing source or destination bucket is `404 NoSuchBucket`. Servers differ in which
+      bucket the error names (Silo the missing one, Ceph RGW always the destination), so the
+      javadoc says either.
+    - The 5 GiB limit is documented, not checked: the source's size isn't read first, and a
+      larger source fails with the server's error.
+    - Rejected before any request, with an `S3ClientException`: a copy onto itself without
+      `REPLACE` (servers answer `400 InvalidRequest`), and a content type or user metadata with
+      `COPY` (servers silently ignore them).
+    - The soak copies into a second bucket; its thresholds don't change.
+    - `Examples.getObjectRange`, which doesn't cancel the stream when its pipe fails, is fixed in
+      the docs step.
+    - When the request was sent but no result was read, the outcome is unknown. The docs don't
+      stop at reading the destination, which may already hold an older object: they say to
+      compare its ETag and `Last-Modified` with the values from before the copy, or its ETag with
+      the source's. For a multipart source, Silo gives the copy a new ETag; Ceph RGW keeps the
+      source's.
+  - **Every future completes (R1):** on success, on every error response (a `200` with an
+    `<Error>` included), on a malformed result, on close, on undeploy of the owning verticle and
+    on connection loss. A copy whose result never comes ends only with an `HttpClientOptions` idle
+    timeout, and Vert.x sets none by default: until then, only close or undeploy ends it. That
+    holds for every operation: an open point (2026-12-04).
+  - **Every failure tells the truth (R2):** an error answered by the server means nothing was
+    copied; a `502`, `503` or `504` without an S3 error code may come from a proxy while the copy
+    goes on, and counts as unknown. An `S3ClientException` from an argument check or a closed
+    client means nothing was sent; any other (connection lost, idle timeout, client closed
+    mid-request, unreadable result) means the outcome is unknown. Today only the message tells
+    these two kinds of `S3ClientException` apart: an open point (2026-12-04) for the whole
+    library, not only CopyObject.
+  - **Every resource is released (R4):** a copy sends no body and holds only a pooled connection.
+    Every response, success or error, is read to its end and its connection goes back to the pool,
+    open; close, undeploy and connection loss close it. One request leaves no server-side state
+    to clean up.
+  - Steps, each shown as a diff first: the API, implementation, unit, stub and context tests; the
+    copy integration suites (Silo, Silo-TLS, Ceph, Ceph-TLS, External) and log redaction; the
+    soak; the docs; the release.
+  - Done: the API (`copyObject` twice, `S3CopyObjectOptions`, `S3MetadataDirective`,
+    `S3CopyObjectResult`), the implementation, and the unit, stub (`CopyObjectStubTest`) and
+    context tests.
 - **Range metadata, `1.0.0-RC.3`, and conditional reads, `1.1.0`:** a service that relays HTTP
   range requests for a large object in a private bucket (for example a video read with seeking)
   needs a range on every read path, the response's range metadata before the body, and

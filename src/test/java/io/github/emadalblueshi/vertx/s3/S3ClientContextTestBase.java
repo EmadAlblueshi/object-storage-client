@@ -133,6 +133,40 @@ abstract class S3ClientContextTestBase {
   }
 
   @Test
+  void copyObjectCompletesOnCallerContext(VertxTestContext testContext) {
+    String key = "copy-" + kind();
+    caller.assertCompletesOnCallerContext(ctx -> client.copyObject(objectBucket, "stream-object", objectBucket, key))
+      .compose(result -> {
+        testContext.verify(() -> assertNotNull(result.getLastModified()));
+        return caller.assertCompletesOnCallerContext(ctx -> client.copyObject(objectBucket, key, objectBucket, key,
+          new S3CopyObjectOptions().setMetadataDirective(S3MetadataDirective.REPLACE).setContentType("text/plain")));
+      })
+      .compose(result -> caller.assertCompletesOnCallerContext(ctx -> client.deleteObject(objectBucket, key)))
+      .onComplete(testContext.succeedingThenComplete());
+  }
+
+  @Test
+  void copyObjectFailureCompletesOnCallerContext(VertxTestContext testContext) {
+    caller.assertCompletesOnCallerContext(ctx -> client.copyObject(objectBucket, "no-such-key", objectBucket,
+        "copy-of-nothing-" + kind()))
+      .onComplete(testContext.failing(e -> testContext.verify(() -> {
+        assertEquals("NoSuchKey", assertInstanceOf(S3ServiceException.class, e).getErrorCode());
+        testContext.completeNow();
+      })));
+  }
+
+  @Test
+  void invalidCopyFailsOnCallerContext(VertxTestContext testContext) {
+    caller.assertCompletesOnCallerContext(ctx -> client.copyObject(objectBucket, "stream-object", objectBucket,
+        "stream-object"))
+      .onComplete(testContext.failing(e -> testContext.verify(() -> {
+        assertInstanceOf(S3ClientException.class, e);
+        assertEquals("Copying an object onto itself needs the REPLACE metadata directive", e.getMessage());
+        testContext.completeNow();
+      })));
+  }
+
+  @Test
   void listObjectsCompletesOnCallerContext(VertxTestContext testContext) {
     caller.assertCompletesOnCallerContext(ctx -> client.listObjects(objectBucket, new S3ListObjectsOptions().setPrefix("stream-")))
       .onComplete(testContext.succeeding(result -> testContext.verify(() -> {
