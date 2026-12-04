@@ -1359,7 +1359,24 @@ part uploads. Design decisions (owner, 2026-11-22):
     copy in three, replacing it; it checks the result's ETag and `Last-Modified`, the replaced
     content type and user metadata, and the copy's content by digest, then deletes the copy. One
     copy in ten copies a missing source instead and expects a `404`. Checkpoints count the
-    leftover objects in both buckets; the thresholds don't change.
+    leftover objects in both buckets; the thresholds don't change. The docs: the manual's "Copying
+    objects" (two compiling examples: a copy between buckets, and `REPLACE` onto the object
+    itself), the README's quick start and migration table, and the `copyObject` javadoc, which now
+    adds that a server may finish a copy after the client has given up, and that copying again is
+    safe while the source is unchanged. `Examples.getObjectRange` printed the range's length and
+    then neither read nor cancelled its stream (it had no pipe to fail); it now reads the range
+    with `collect`. The idle-timeout guidance, from the measurement below: production clients set
+    one, longer than the longest silence of their requests (a copy, which may send nothing until
+    it is done; an object stream, which reads nothing while paused; a slow answer); a cut-off copy's
+    outcome is unknown; a longer timeout notices a dead connection later and lets closing wait
+    longer under the first known issue; copies can get a client of their own when no single value
+    suits both. It is in the manual's "Transport options" (whose example sets 60 s, as an
+    illustration, not a default), "Streaming objects of any size", "Copying objects" and
+    "Closing", the README's "Timeouts", and the `getHttpClientOptions` javadoc. AGENTS.md gets
+    "Core principles (owner decision, 2026-12-04)" (R1 to R4, R3 not applicable, and the
+    no-workarounds rule), the CopyObject conventions, the idle-timeout decision, the copy suites
+    with the seven buckets of an External run, and the soak's copies. Checking the guidance found
+    a Vert.x 5.2.3 leak when a paused object stream's connection closes (see "Known issues").
   - Long-copy measurement (2026-12-04, a scratch probe, not committed), the input for the docs
     step's idle-timeout guidance. A 512 MiB random object, uploaded with `putFile` (64 parts of
     8 MiB), was copied over HTTP through a TCP proxy that timestamps every read, on Silo
@@ -1480,7 +1497,9 @@ part uploads. Design decisions (owner, 2026-11-22):
   was merged) under paranoid leak detection, in a scratch copy: with a paused HTTP server again,
   the stalled-server test leaked nothing in four runs (on 5.2.3 it leaked in four of four), and the
   six stub suites passed. `1.0.0-RC.3` removes the workaround after the bump to 5.2.4, which
-  carries the fix for #6589 (PR #6597), once the same two runs pass on the released 5.2.4.
+  carries the fix for #6589 (PR #6597), once the same two runs pass on the released 5.2.4. The
+  same fix stops a paused object stream's read-ahead from leaking when its connection closes (see
+  "Known issues").
 - **`S3Client.create` on a closed `Vertx`, `1.0.0-RC.3`** (owner decision, 2026-12-05): it throws
   Vert.x's raw `RejectedExecutionException` ("event executor terminated"), as it already did in
   `1.0.0-RC.1` (checked in a scratch copy, before and after the `HttpClient`'s own scope). It
@@ -1531,11 +1550,39 @@ part uploads. Design decisions (owner, 2026-11-22):
     `ShutdownEvent` handling) is unchanged. A different bug from #6589 (fixed by PR #6597, which
     that `5.2.4-SNAPSHOT` build already includes).
   - In the library: no workaround. The docs recommend an idle timeout in production (the
-    `close()` javadoc, the manual's "Closing", the README's "Graceful shutdown"), AGENTS.md
-    records the issue, and the stalled-server stub tests set a 1 s idle timeout.
+    `close()` javadoc, the manual's "Transport options" and "Closing", the README's "Timeouts"
+    and "Graceful shutdown"), AGENTS.md records the issue, and the stalled-server stub tests set a
+    1 s idle timeout.
   - Removal: when a Vert.x release fixes #6614, the bump to that release runs the reproducer and
     the stalled-server tests without the idle timeout. Once they pass, the bump removes the docs'
     notes, the AGENTS.md entry, this entry and the tests' idle timeout.
+- **A paused object stream's read-ahead leaks when its connection closes** (Vert.x 5.2.3; R4; owner
+  decision, 2026-12-05; found while checking the docs' idle-timeout advice). Vert.x queues the
+  messages it reads for a paused response, and 5.2.3 drops that queue unreleased when the connection
+  closes (`VertxConnection.handleClosed`). So when an idle timeout, the server or the network closes
+  the connection of a paused `S3ObjectStream`, the pooled buffers Vert.x had already read for it
+  leak. `cancel()` leaks nothing: it resumes the response, so Vert.x drains the queue and releases
+  every buffer.
+  - Reproducer (a stub test in a scratch copy, not committed): a stub serves a 64 MiB object, and
+    the stream, handed out paused, is never resumed; the client has a 1 s idle timeout. The stream
+    fails after about 1 s ("The object stream failed: Connection was closed"), and paranoid leak
+    detection reports six leaked buffers, decoded response content last touched by Vert.x's handler:
+    in each of five runs on 5.2.3 (two of them with that test alone), in none of four on
+    `5.2.4-SNAPSHOT` (build `5.2.4-20261204.064211-52`). Without the idle timeout the stream stays
+    paused and open; paused for 2 s, then cancelled, it leaks nothing on either version. The server
+    or the network closing the connection takes the same path (code reading; a probe in which the
+    stub server closes the connection was inconclusive).
+  - Upstream: the cause of Vert.x issue #6589 (https://github.com/eclipse-vertx/vert.x/issues/6589),
+    fixed by PR #6597 (https://github.com/eclipse-vertx/vert.x/pull/6597), "A paused HTTP/1.x server
+    request leaks pooled buffers when its connection closes", merged into the `5.2` branch on
+    2026-11-26, for 5.2.4. Its one change to the main code, eight lines in
+    `VertxConnection.handleClosed`, releases the queue, and `VertxConnection` serves clients and
+    servers alike. 5.2.4 isn't released yet (Maven Central, checked 2026-12-05).
+  - In the library: no workaround. The manual ("Streaming objects of any size") and the README
+    ("Timeouts") state it next to the idle-timeout advice, and AGENTS.md records it. No committed
+    test cuts off a paused object stream: on 5.2.3, the leak check would fail it.
+  - Removal: the bump to 5.2.4 (`1.0.0-RC.3`) adds that test to the stub suites, under the leak
+    check. Once it passes, the bump removes the docs' notes, the AGENTS.md entry and this entry.
 
 ### Fixed known issues
 - **Undeploy and `Vertx.close()` could leave multipart uploads on the server** (found 2026-12-04;

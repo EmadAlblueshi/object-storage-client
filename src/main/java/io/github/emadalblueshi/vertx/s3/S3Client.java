@@ -311,7 +311,8 @@ public interface S3Client {
    * with their values from before the copy, or its {@code ETag} with the source's. The copy of an
    * object uploaded in one request usually has the source's {@code ETag}; for a multipart source,
    * some servers give the copy a new {@code ETag} (MinIO-compatible ones, for example), while
-   * others keep the source's (Ceph RGW).
+   * others keep the source's (Ceph RGW). A server may also finish a copy after the client has
+   * given up. Copying again is safe while the source is unchanged: it makes the same copy.
    *
    * @param sourceBucket the bucket of the object to copy
    * @param sourceKey the key of the object to copy
@@ -455,9 +456,7 @@ public interface S3Client {
    * Known issue (Vert.x 5.2.3): an upload that fails, or that closing cuts off, while the server
    * or the network has stopped taking its data leaves its connection open until an idle timeout
    * ({@code HttpClientOptions.setIdleTimeout}) or the server closes it, and closing waits for
-   * that. Set an idle timeout in production, longer than the longest
-   * {@linkplain #copyObject(String, String, String, String) copy}, which may send nothing until it
-   * is done.
+   * that. Set an idle timeout in production (see {@link S3ClientOptions#getHttpClientOptions()}).
    *
    * @return a future completed on the caller's context once the client is closed
    */

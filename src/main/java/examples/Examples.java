@@ -6,14 +6,17 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collector;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import io.github.emadalblueshi.vertx.s3.S3Client;
 import io.github.emadalblueshi.vertx.s3.S3ClientOptions;
 import io.github.emadalblueshi.vertx.s3.S3CompletedPart;
+import io.github.emadalblueshi.vertx.s3.S3CopyObjectOptions;
 import io.github.emadalblueshi.vertx.s3.S3Credentials;
 import io.github.emadalblueshi.vertx.s3.S3ListObjectsOptions;
+import io.github.emadalblueshi.vertx.s3.S3MetadataDirective;
 import io.github.emadalblueshi.vertx.s3.S3ObjectMetadata;
 import io.github.emadalblueshi.vertx.s3.S3ObjectStream;
 import io.github.emadalblueshi.vertx.s3.S3PresignGetOptions;
@@ -79,7 +82,9 @@ public class Examples {
     // TLS trust, timeouts and pool sizes; scheme, host and port always come from the endpoint
     options.getHttpClientOptions()
       .setTrustOptions(new PemTrustOptions().addCertPath("/etc/ssl/internal-ca.pem"))
-      .setConnectTimeout(5_000);
+      .setConnectTimeout(5_000)
+      // In seconds: a request whose connection sends and receives nothing for that long fails
+      .setIdleTimeout(60);
     options.getPoolOptions().setHttp1MaxSize(32);
   }
 
@@ -179,7 +184,9 @@ public class Examples {
 
   public void getObjectRange(S3Client client) {
     client.getObjectStream("my-bucket", "videos/big.mp4", "bytes=0-1048575")
-      .onSuccess(stream -> System.out.println("first MiB: " + stream.metadata().getContentLength() + " bytes"));
+      // Read to its end, as any object stream, so that its connection is released
+      .compose(stream -> stream.collect(Collector.of(Buffer::buffer, Buffer::appendBuffer, Buffer::appendBuffer)))
+      .onSuccess(firstMiB -> System.out.println("first MiB: " + firstMiB.length() + " bytes"));
   }
 
   public void cancelObjectStream(S3Client client) {
@@ -224,6 +231,21 @@ public class Examples {
 
   public void deleteObject(S3Client client) {
     client.deleteObject("my-bucket", "avatars/user-42.png");
+  }
+
+  public void copyObject(S3Client client) {
+    client.copyObject("my-bucket", "reports/2026/summary.txt", "my-archive", "2026/summary.txt")
+      .onSuccess(copy -> System.out.println("copied, ETag " + copy.getEtag()));
+  }
+
+  public void replaceMetadata(S3Client client) {
+    S3CopyObjectOptions options = new S3CopyObjectOptions()
+      .setMetadataDirective(S3MetadataDirective.REPLACE)
+      .setContentType("image/png")
+      // REPLACE takes no metadata from the source: give all the user metadata the object should have
+      .putUserMetadata("uploaded-by", "user-42");
+    client.copyObject("my-bucket", "avatars/user-42.png", "my-bucket", "avatars/user-42.png", options)
+      .onSuccess(copy -> System.out.println("metadata replaced"));
   }
 
   public void createPresigner(Vertx vertx, S3ClientOptions options) {

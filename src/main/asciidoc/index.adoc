@@ -76,6 +76,22 @@ TLS trust, timeouts and connection pool sizes are configured on the composed Ver
 {@link examples.Examples#transportOptions}
 ----
 
+Set an idle timeout in production, as the example does. Vert.x sets none, so a request whose
+server or network goes silent can wait until the client is closed. With an idle timeout, a request
+whose connection has sent and received nothing for that long fails with an `S3ClientException`,
+and its connection is closed. Choose it longer than the longest silence your requests can have:
+
+* A copy may send nothing until it is done (see "Copying objects"). Cut off, its outcome is
+unknown.
+* Nothing is read while an object stream is paused, by a slow consumer or before you start reading
+it. Cut off, the stream fails.
+* A server may take a while to answer a request that does a lot of work, such as completing a
+large multipart upload.
+
+A longer idle timeout notices a dead connection later, and lets closing wait longer in the known
+issue under "Closing". If no single value suits both your quick requests and your longest copies,
+give the copies a client of their own, with a longer idle timeout.
+
 Never enable `logActivity` in production: it logs the raw traffic, credentials included (see
 "Logging").
 
@@ -272,12 +288,17 @@ A single byte range can be requested with an HTTP `Range` value (`bytes=0-99`, `
 ----
 
 IMPORTANT: Until it ends, an object stream holds a pooled HTTP connection. Read it to the end or
-cancel it. A stream that is neither consumed nor cancelled never releases its connection.
+cancel it. A stream that is neither consumed nor cancelled keeps its connection until an idle
+timeout (see "Transport options") or the server closes it.
 
 [source,$lang]
 ----
 {@link examples.Examples#cancelObjectStream}
 ----
+
+Known issue (Vert.x 5.2.3, fixed upstream for 5.2.4): when the connection of a paused object
+stream is closed by anything but `cancel()`, such as an idle timeout or the server, Vert.x doesn't
+release the few pooled buffers it had already read for the stream. `cancel()` releases them.
 
 NOTE: With Mutiny, cancelling the subscription of a `Multi` made from the stream (with
 `MultiHelper.toMulti`, or `toMulti()` on generated bindings) detaches its handlers and resumes the
@@ -332,6 +353,57 @@ missing object fails with an `S3ServiceException` with status code 404.
 ----
 
 Deleting a key that doesn't exist succeeds.
+
+=== Copying objects
+
+`copyObject` copies an object on the server, within a bucket or between two buckets of the same
+account and region, without the data passing through the client. The copy replaces any object at
+the destination key, and keeps the source's content type and user metadata:
+
+[source,$lang]
+----
+{@link examples.Examples#copyObject}
+----
+
+S3 has no rename: to move an object, copy it, then delete the source once the copy has succeeded.
+
+With `S3MetadataDirective.REPLACE`, the copy's metadata comes from the options alone, none of it
+from the source: their content type (or else the server's default, usually `binary/octet-stream`)
+and their user metadata. Copied onto itself with `REPLACE`, an object keeps its data and gets new
+metadata:
+
+[source,$lang]
+----
+{@link examples.Examples#replaceMetadata}
+----
+
+Without `REPLACE`, a copy onto itself, and a content type or user metadata in the options (which
+servers would silently ignore), fail with an `S3ClientException` before any request. One request
+copies up to 5 GiB, S3's limit for a single copy: the source's size isn't checked first, so a
+larger source fails with the server's error.
+
+A missing source object fails with an `S3ServiceException` `NoSuchKey` (404), and a missing source
+or destination bucket with `NoSuchBucket` (404); servers differ in which of the two buckets the
+error names. An error answered by the server means that nothing was copied. S3 can report a failure
+after it has started a `200` response: such a response fails with an `S3ServiceException` whose
+status code is `200`.
+
+IMPORTANT: A copy may send nothing until it is done: some servers (Silo and Ceph RGW, for example)
+send no byte, not even the status line, until the whole copy is made, which takes longer the larger
+the object and the busier the server. An idle timeout shorter than the copy cuts it off: set it
+longer than your longest copy (see "Transport options").
+
+If the request was sent but no result could be read (the connection failed, an idle timeout
+expired, the client was closed), the copy fails with an `S3ClientException`, and it may or may not
+have been made. The same holds for a `502`, `503` or `504` without an S3 error code, which a proxy
+or load balancer can answer while the copy goes on. Copying again is safe while the source is
+unchanged: it makes the same copy. To find out instead, read the destination with `headObject`.
+An older object may already have been there: compare its `ETag` and `Last-Modified` with their
+values from before the copy, or its `ETag` with the source's. The copy of an object uploaded in one
+request usually has the source's `ETag`; for a multipart source, some servers give the copy a new
+`ETag` (MinIO-compatible ones, for example), while others keep the source's (Ceph RGW). A server may
+also finish a copy after the client has given up, so a destination that doesn't have the copy yet
+may still get it.
 
 == Presigned URLs
 
@@ -559,7 +631,10 @@ large objects.
 Failures are `S3Exception` instances. An `S3ServiceException` means the server answered with an
 error response: it carries the HTTP status, the S3 error code (when the response has an error
 document), and the request id to quote in support requests. Any other failure (connection, TLS,
-an unreadable response, an invalid argument, a closed client) is an `S3ClientException`.
+an unreadable response, an invalid argument, a closed client) is an `S3ClientException`. One from
+an argument check, or from an operation started after `close()`, means that nothing was sent. Any
+other may come after the request reached the server: a change it asked for, such as a copy, may
+then have been made anyway (see "Copying objects").
 
 [source,$lang]
 ----
@@ -605,11 +680,10 @@ A client created inside a verticle is closed when the verticle is undeployed, an
 when its `Vertx` instance is closed, in the same way: its uploads in progress are aborted, within
 the same 10 seconds, before its connections are closed.
 
-Set an idle timeout in production (`HttpClientOptions.setIdleTimeout`), longer than the longest
-copy, which may send nothing until it is done. Known issue (Vert.x 5.2.3): an upload that fails, or
-that closing cuts off, while the server or the network has stopped taking its data leaves its
-connection open until an idle timeout or the server closes it, and closing the client, undeploying
-its verticle or closing Vert.x waits for that.
+Set an idle timeout in production (see "Transport options"). Known issue (Vert.x 5.2.3): an upload
+that fails, or that closing cuts off, while the server or the network has stopped taking its data
+leaves its connection open until an idle timeout or the server closes it, and closing the client,
+undeploying its verticle or closing Vert.x waits for that.
 
 [source,$lang]
 ----

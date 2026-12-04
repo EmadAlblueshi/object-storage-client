@@ -50,6 +50,27 @@ presigned POST, ListBuckets pagination, per-operation timeout settings, a retry 
   owner first.
 - Heavy testing is fine; a large public API is not.
 
+## Core principles (owner decision, 2026-12-04)
+Every change is checked against these. A violation is a bug, however old, fixed at its root cause.
+- **R1. Every future completes:** on success, failure, timeout, `close()`, undeploy of the owning
+  verticle, `Vertx.close()`, cancel and connection loss; never left pending, never completed
+  twice; every wait the library performs is bounded.
+- **R2. Every failure tells the truth:** not stored, stored or unknown, never confused;
+  distinguishable without parsing a message; the docs say how to resolve unknown. Today only an
+  `S3ClientException`'s message tells "nothing was sent" from "unknown":
+  `S3ClientException.isRequestSent()` closes that remaining gap in `1.0.0-RC.3`.
+- **R3. Every message follows its delivery guarantee:** not applicable (the library delivers no
+  messages).
+- **R4. Every resource is released:** connections, streams, file handles, buffers, timers and
+  server-side state (multipart uploads), on success, every failure path, cancel, `close()`,
+  undeploy and `Vertx.close()`.
+- **No workarounds** (owner decision, 2026-12-04): fix the library's own causes. A change that only
+  avoids a dependency's bug is not made; the bug becomes a known issue instead, with a reproducer
+  kept outside the repository, its upstream status, the mitigation the docs recommend and the
+  condition for removing it (see the known issues under "S3 conventions" and in the plan). Never
+  ask users to compensate for a library flaw (e.g. by calling `close()` in `stop()`); until the
+  root fix lands, the docs promise nothing untrue.
+
 ## Purpose
 Asynchronous, idiomatic Vert.x 5 client for Amazon S3 and S3-compatible storage
 (e.g. DigitalOcean Spaces; MinIO-compatible servers for local dev and tests).
@@ -367,6 +388,10 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   `Vertx`, and the transport closes it after the aborts. Otherwise Vert.x closes the `HttpClient`
   at the same time as the client, and the aborts fail. Users are never asked to call `close()` in
   `stop()` instead.
+- No default idle timeout (owner decision, 2026-12-04): the client keeps Vert.x's default, none.
+  The docs recommend one in production, longer than the longest silence of a request: a copy may
+  send nothing until it is done, and nothing is read while an object stream is paused. A longer
+  one notices a dead connection later, and lets closing wait longer in the known issue below.
 - **Known issue: a reset request can keep its connection** (Vert.x 5.2.3; owner decision,
   2026-12-04). Resetting an HTTP/1.1 request closes its connection, and Vert.x first writes out
   whatever is queued for it, without limit, while `HttpClient.close()` and `shutdown(timeout)`
@@ -379,6 +404,17 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   The library doesn't work around it (owner decision, 2026-12-04: no workarounds): the docs
   recommend an idle timeout in production, and the tests of this case set one. Remove this entry
   and the docs' notes once a Vert.x release fixes it (see "Known issues" in the plan).
+- **Known issue: a paused object stream's read-ahead leaks when its connection closes** (Vert.x
+  5.2.3; owner decision, 2026-12-05). Vert.x queues what it reads for a paused response, and 5.2.3
+  drops that queue unreleased when the connection closes (`VertxConnection.handleClosed`). So when
+  an idle timeout, the server or the network closes the connection of a paused `S3ObjectStream`, the
+  pooled buffers already read for it leak. `cancel()` leaks nothing: it resumes the response, so
+  Vert.x drains the queue. The cause of Vert.x issue #6589
+  (https://github.com/eclipse-vertx/vert.x/issues/6589), fixed for 5.2.4 by PR #6597
+  (https://github.com/eclipse-vertx/vert.x/pull/6597), in code that clients and servers share. No
+  workaround: the docs state it next to their idle-timeout advice, and no test cuts off a paused
+  object stream until the bump to 5.2.4, which adds one and removes this entry and the docs' notes
+  (see "Known issues" in the plan).
 - Large objects are never buffered in memory. `getObject` (Buffer) is for small objects only and
   is size-capped: it fails with an `S3ClientException` pointing to `getObjectStream` instead of
   buffering a body over the cap. `getObjectStream` streams the body with backpressure.
@@ -410,6 +446,17 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   handler: `send(stream)` doesn't notice a disconnected HTTP client until a write fails (Vert.x's
   pipe doesn't watch the destination), and on a write failure Vert.x resumes the stream and drains
   the object.
+- CopyObject (owner decisions, 2026-12-04): one request, no UploadPartCopy, within a bucket or
+  between buckets of the same account and region. `x-amz-copy-source` is `/bucket/key`, the key
+  encoded as in a request path, and signed. Checked before any request, with an
+  `S3ClientException`: the destination's bucket and key as for any object, the source's key, and
+  the source's bucket by the general rules only (it is named in a header, never in the host); a
+  copy onto itself without `REPLACE`; a content type or user metadata with `COPY`, which servers
+  silently ignore. The 5 GiB limit is documented, not checked. A `200` whose body is an `<Error>`
+  document is an `S3ServiceException` with status 200, as for CompleteMultipartUpload; an
+  unreadable result is an `S3ClientException`. `NoSuchBucket` may name either bucket (servers
+  differ). A copy may send nothing until it is done, so an idle timeout shorter than the copy makes
+  its outcome unknown; the docs say how to find out, and that copying again is safe.
 - ListObjectsV2 always sends `encoding-type=url`. Keys and prefixes are decoded (form-style:
   `+` is a space) only when the response says `<EncodingType>url</EncodingType>`. There is no
   paging helper: the caller pages with the continuation token.
@@ -543,8 +590,9 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
 - **Tests must be safe on a real account:** buckets get unique `vertx-s3-it-` names
   (`TestResources.uniqueBucketName()`); every bucket and key is registered with `TestResources`
   before it is created, and cleanup deletes everything even when tests fail. Keep bucket
-  creation to a minimum (providers rate-limit it): object tests share one suite bucket; checks
-  that need extra buckets stay in the Silo subclasses.
+  creation to a minimum (providers rate-limit it): object tests share one suite bucket, and the
+  copy suites a source and a destination bucket, so an External run creates seven buckets (owner
+  decision, 2026-12-04); other checks that need extra buckets stay in the Silo subclasses.
 - Every public async operation has a context test: from an **event-loop verticle**, a
   **worker verticle**, and a **virtual-thread verticle**, assert that
   `Vertx.currentContext()` inside every callback / Future completion is the same instance as
@@ -607,6 +655,13 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   ListMultipartUploads (Ceph does, so the paging test runs against a real server there; Silo
   returns everything in one page). The suite aborts every upload left open in its bucket before
   cleanup.
+- The `S3ClientCopy*` suites (Silo, Silo-TLS, Ceph, Ceph-TLS, External) copy within a bucket and
+  between buckets, with `COPY` and `REPLACE`, odd keys included, and check every copy by digest,
+  its ETag against `headObject`'s and its `Last-Modified` to the second; a failed copy is checked
+  to have stored nothing. A multipart source's ETag and the bucket that `NoSuchKey` and a missing
+  source bucket's `NoSuchBucket` name are explicit expectations: Silo's by default, overridden for
+  Ceph, and kept for External, unverified until gate 7 runs the external profile against real
+  Spaces (owner decision, 2026-12-04).
 - Log redaction (owner decision, 2026-11-25): `LogRedactionStubTest` (no Docker) holds the
   control: with `logActivity` on, the capture of everything logged at every level
   (`VertxLogCapture.everything()`) sees Netty's hex dump with the `Authorization` value and the
@@ -654,6 +709,8 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   reachable (`SSLSessionImpl.childSessions`), so with a large heap the live heap grows with every
   new connection for hours, although the GC would reclaim it all under pressure. Thresholds change
   only with the owner's approval. If main code changes after the owner's 8-hour run, it runs again.
+  The workload copies into a second bucket (owner decision, 2026-12-04), and checkpoints count the
+  leftover objects in both buckets.
 - XML tests cover escaping and rejection of DTD/external-entity payloads.
 - No `*Blocking` calls on event-loop threads in tests. Tests are independent (no ordering, no
   shared static client state across test classes).

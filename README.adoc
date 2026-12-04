@@ -95,11 +95,17 @@ client.headObject("my-bucket", "notes/hello.txt")
 client.listObjects("my-bucket", new S3ListObjectsOptions().setPrefix("notes/"))
   .onSuccess(page -> page.getObjects().forEach(object -> System.out.println(object.getKey())));
 
+client.copyObject("my-bucket", "notes/hello.txt", "my-archive", "2026/hello.txt")
+  .onSuccess(copy -> System.out.println("copied, ETag " + copy.getEtag()));
+
 client.deleteObject("my-bucket", "notes/hello.txt");
 ----
 
 `getObject` buffers the object in memory, so it is for small objects only: above
-`maxBufferedObjectSize` (4 MiB by default) it fails and points to `getObjectStream`.
+`maxBufferedObjectSize` (4 MiB by default) it fails and points to `getObjectStream`. `copyObject`
+copies an object of up to 5 GiB on the server, within a bucket or between buckets, without the data
+passing through the client. A copy that fails without the server's answer (a lost connection, an
+idle timeout) may still have been made: the manual explains how to tell.
 
 === Uploading files and streams
 
@@ -232,6 +238,15 @@ for the transfers you run at once, and set `setMaxWaitQueueSize` to fail fast in
 without bound. With virtual-hosted-style addressing each bucket is a separate host, with its own
 pool.
 
+*Timeouts.* Vert.x sets no idle timeout, so a request whose storage or network goes silent can wait
+until the client is closed. Set one with `getHttpClientOptions().setIdleTimeout`, longer than the
+longest silence of your requests: a copy may send nothing until it is done, which takes longer the
+larger the object and the busier the storage, and nothing is read while an object stream is paused
+by a slow consumer. A request cut off by the idle timeout fails, and a cut-off copy's outcome is
+unknown. Known issue (Vert.x 5.2.3, fixed upstream for 5.2.4): when an idle timeout or the storage
+closes the connection of a paused object stream, Vert.x doesn't release the few pooled buffers it
+had already read for it.
+
 *Graceful shutdown.* A client created in a verticle is closed when the verticle is undeployed, and
 any other client when its `Vertx` instance is closed, so closing Vert.x on `SIGTERM` closes the
 client. Closing aborts the streamed and file uploads still running (except one already completing)
@@ -239,11 +254,10 @@ and waits at most 10 seconds for the aborts: the uploads fail, and leave no part
 abort didn't finish in time. Stop taking new work first (fail the readiness probe, stop the HTTP
 server), let the transfers in flight finish within `terminationGracePeriodSeconds`, then close. A
 cleanup job using `listMultipartUploads` finds the multipart uploads left behind: presigned uploads
-whose completion was interrupted, and uploads whose abort didn't finish in time. Set an idle timeout
-(`HttpClientOptions.setIdleTimeout`), longer than the longest copy: an upload that fails, or is cut
-off, while the storage or the network has stopped taking its data keeps its connection until an
-idle timeout or the server closes it, and closing Vert.x waits for that (a known issue of Vert.x
-5.2.3).
+whose completion was interrupted, and uploads whose abort didn't finish in time. An upload that
+fails, or is cut off, while the storage or the network has stopped taking its data keeps its
+connection until the idle timeout or the server closes it, and closing Vert.x waits for that (a
+known issue of Vert.x 5.2.3).
 
 *Endpoints.* The client can reach the storage at an in-cluster address while presigned URLs point
 to the public one: set `setPublicEndpoint`. The URL's host is signed, so an ingress or proxy in
@@ -280,7 +294,8 @@ instead of `S3ResponseException`. `close()` returns a `Future`.
 |`getObject` (the whole object in memory) |`getObject` for small objects, `getObjectStream` for any size
 |`putObjectAsStream` |`putObject` with a `ReadStream`
 |`putObjectFileAsStream` |`putFile`
-|`copyObject`, `ObjectAcl`, bucket policies |not in 1.0
+|`copyObject` |`copyObject`, one request of up to 5 GiB
+|`ObjectAcl`, bucket policies |not in 1.0
 |===
 
 New: `listBuckets`, `headBucket`, `listObjects`, streamed downloads with backpressure, presigned
@@ -289,9 +304,9 @@ URLs and the multipart upload API.
 == Documentation
 
 The link:src/main/asciidoc/index.adoc[manual] covers everything else: contexts and threading,
-addressing styles, transport options and credentials, file and stream uploads, ranges and
-cancellation, listing pages, the presigned upload flow, multipart uploads (part sizes, resuming,
-cleanup), errors and logging. Its code snippets are in
+addressing styles, transport options, idle timeouts and credentials, file and stream uploads,
+ranges and cancellation, listing pages, copies, the presigned upload flow, multipart uploads (part
+sizes, resuming, cleanup), errors and logging. Its code snippets are in
 link:src/main/java/examples/Examples.java[`Examples.java`]. To build it as HTML
 (`target/docs/vertx-s3-client/java/index.html`), with the javadoc (`target/docs/apidocs`):
 
