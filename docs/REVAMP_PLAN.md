@@ -1343,7 +1343,37 @@ part uploads. Design decisions (owner, 2026-11-22):
     in AGENTS.md (R1 to R4, R3 marked not applicable); the release.
   - Done: the API (`copyObject` twice, `S3CopyObjectOptions`, `S3MetadataDirective`,
     `S3CopyObjectResult`), the implementation, and the unit, stub (`CopyObjectStubTest`) and
-    context tests.
+    context tests. The `S3ClientCopy*` suites (Silo, Silo-TLS, Ceph, Ceph-TLS, External), each with
+    a source and a destination bucket, so an External run now creates seven buckets, not five
+    (owner decision, 2026-12-04; the docs step adds it to AGENTS.md's testing rules). Every copy
+    is checked by digest, its ETag against `headObject`'s and its `Last-Modified` to the second;
+    a failed copy is checked to have stored nothing. The multipart source's ETag and the bucket
+    that `NoSuchKey` and a missing source bucket's `NoSuchBucket` name are explicit expectations:
+    the defaults are Silo's (the ETag also what AWS documents for an object a copy creates), Ceph
+    overrides both, and External keeps the defaults (owner decision, 2026-12-04), unverified
+    until gate 7 runs the external profile against real Spaces. A control run with the
+    expectations swapped fails exactly those three tests on each server. A successful and a
+    failing copy (wrong secret key) run in the log-redaction suites.
+  - Long-copy measurement (2026-12-04, a scratch probe, not committed), the input for the docs
+    step's idle-timeout guidance. A 512 MiB random object, uploaded with `putFile` (64 parts of
+    8 MiB), was copied over HTTP through a TCP proxy that timestamps every read, on Silo
+    `RELEASE.2026-11-12T00-00-00Z` and Ceph RGW `v20.2.5`: first unthrottled, then with the
+    server's container limited to 5% of a CPU (`docker update --cpus 0.05`), so the copy runs long.
+    - Silo copies the data: 0.83 to 0.85 s unthrottled, 21.4 to 23.3 s throttled (four copies
+      each, within a bucket and between buckets, in two runs).
+    - Ceph RGW moves no data within one data pool: 3 to 4 ms unthrottled, 0.1 to 0.5 s
+      throttled. Into a bucket on a second placement target, with its own pools, it copies the
+      data: 3.1 s unthrottled, 12.7 s throttled. Both kinds of copy keep the source's ETag.
+    - Neither server sends anything while it copies: no status line, no whitespace, no progress.
+      The headers and the whole `CopyObjectResult` arrive together when the copy ends, with a
+      `Content-Length` from Silo and chunked from Ceph RGW.
+    - With a 5 s `HttpClientOptions` idle timeout, the throttled copy fails after 5 s with an
+      `S3ClientException` ("S3 request failed: Connection was closed"), and the servers part
+      ways: Silo abandons the copy (`headObject` answered 404 for the next 120 s, and for 300 s in
+      a first run), while Ceph RGW finishes it (the whole object appeared 9.4 s after the client
+      gave up).
+    So an idle timeout shorter than a copy makes its outcome unknown, the case the javadoc
+    already covers: the docs step sets the guidance from these numbers.
 - **`S3ClientException.isRequestSent()`, `1.0.0-RC.3`** (owner decision, 2026-12-04): an
   `S3ClientException` means either that nothing was sent (an argument check, a closed client) or
   that the request was sent and the outcome is unknown (a lost connection, an idle timeout, a

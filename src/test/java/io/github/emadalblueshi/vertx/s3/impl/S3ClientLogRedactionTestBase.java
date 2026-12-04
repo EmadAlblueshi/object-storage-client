@@ -51,11 +51,12 @@ import io.vertx.junit5.VertxTestContext;
 /**
  * The log-redaction audit against one {@link S3TestBackend} per subclass. Everything logged, by any
  * logger at any level, is captured while the client runs the main operations (buffered and
- * streamed uploads and downloads, a cancelled stream, listings, multipart uploads, presigned
- * uploads and downloads) and while it fails (a wrong secret key, a session token the server doesn't
- * know, a missing bucket and key, the size cap, a closed client, invalid arguments). Neither the
- * log nor any exception may contain the secret key, the session token or a presigned URL's
- * signature; the log not even the access key or text that only appears where credentials are.
+ * streamed uploads and downloads, a cancelled stream, a copy, listings, multipart uploads,
+ * presigned uploads and downloads) and while it fails (a wrong secret key, for a copy too, a
+ * session token the server doesn't know, a missing bucket and key, the size cap, a closed client,
+ * invalid arguments). Neither the log nor any exception may contain the secret key, the session
+ * token or a presigned URL's signature; the log not even the access key or text that only appears
+ * where credentials are.
  * {@code LogRedactionStubTest} holds the control: with {@code logActivity} on, the same capture
  * sees the credentials.
  * <p>
@@ -141,7 +142,8 @@ abstract class S3ClientLogRedactionTestBase {
         stream.exceptionHandler(cancelled::tryComplete);
         return stream.cancel().compose(v -> cancelled.future()).map(failures::add);
       })
-      .compose(added -> client.listObjects(bucket, new S3ListObjectsOptions().setPrefix("redaction/")))
+      .compose(added -> client.copyObject(bucket, key, bucket, resources.key(bucket, "redaction/copy.bin")))
+      .compose(copied -> client.listObjects(bucket, new S3ListObjectsOptions().setPrefix("redaction/")))
       .compose(page -> streamedUpload(resources.key(bucket, "redaction/streamed.bin")))
       .compose(etag -> fileUpload(resources.key(bucket, "redaction/file.bin")))
       .compose(etag -> presignedPutAndGet(resources.key(bucket, "redaction/presigned.bin"), data))
@@ -177,6 +179,8 @@ abstract class S3ClientLogRedactionTestBase {
       .compose(v -> expectServiceError(failures, wrongSecretKey.headObject(bucket, key), 403))
       .compose(v -> expectServiceError(failures, wrongSecretKey.putObject(bucket,
         resources.key(bucket, "redaction/never.bin"), Buffer.buffer("x")), 403))
+      .compose(v -> expectServiceError(failures, wrongSecretKey.copyObject(bucket, key, bucket,
+        resources.key(bucket, "redaction/never-copied.bin")), 403))
       // The server may reject the token or ignore it: either way nothing may leak
       .compose(v -> unknownToken.getObject(bucket, key).<Void>transform(outcome -> {
         if (outcome.failed()) {
