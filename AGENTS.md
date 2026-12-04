@@ -8,6 +8,13 @@ plus a presigner. **Not** a clone of the AWS SDK.
 - Buckets: create, head, delete, list (ListBuckets, without pagination).
 - Objects: `putObject` (Buffer); `getObject` (Buffer, size-capped, small objects only);
   `getObjectStream`; `headObject`; `deleteObject`.
+- CopyObject in a single request (owner decision, 2026-12-04, reversing its drop of
+  2026-11-21): within a bucket and between buckets of the same account and region, objects up
+  to 5 GiB, no UploadPartCopy; in `1.0.0-RC.2`. See "Release sequence after 1.0.0-RC.1"
+  in [`docs/REVAMP_PLAN.md`](docs/REVAMP_PLAN.md).
+- Range metadata on object reads (owner decision, 2026-12-04): a range on every read path where
+  it makes sense, and the response's status, `Content-Range` and `Accept-Ranges` before the
+  body; in `1.0.0-RC.3`.
 - `putObject` from a stream or file. Multipart is used internally, only when required, through
   the same operations as the public multipart API below.
 - Multipart uploads of large files uploaded directly by browser and mobile clients (owner
@@ -25,8 +32,11 @@ plus a presigner. **Not** a clone of the AWS SDK.
   to add in 1.x: `x-amz-checksum-*`, `If-None-Match`, signed user metadata,
   `Cache-Control`/`Content-Disposition` on PUT, GET `Content-Encoding`/`Content-Language`/`Expires`
   overrides, presigned DELETE/HEAD.
-- Dropped for 1.0 (owner decision, 2026-11-21): CopyObject, DeleteObjects. Either can be added
-  in 1.x without breaking anything, if the owner asks.
+- Dropped for 1.0 (owner decision, 2026-11-21): DeleteObjects. It can be added in 1.x without
+  breaking anything, if the owner asks. CopyObject, dropped the same day, returns in
+  `1.0.0-RC.2` (owner decision, 2026-12-04).
+- Deferred to `1.1.0` (owner decision, 2026-12-04): conditional reads (`If-Match`,
+  `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`, `If-Range`).
 
 **Non-goals** (never add unless the owner explicitly asks): a public server-side `uploadPart`,
 ACLs, bucket policies, lifecycle, versioning, tagging, SSE/encryption options, object lock,
@@ -52,8 +62,9 @@ revamp roadmap, phases and recorded decisions. Follow it; when it and this file 
 **Releases:** a version is published only once it passes the gates in the "1.0.0 release gates"
 section of [`docs/REVAMP_PLAN.md`](docs/REVAMP_PLAN.md). Release candidates are versioned
 `1.0.0-RC.N` and tagged `v1.0.0-RC.N` (owner decision, 2026-12-02): `1.0.0-RC.1` (Vert.x 5.2.3)
-was released on 2026-12-03; `1.0.0-RC.2` follows the Vert.x 5.2.4 bump, then `1.0.0`. Only the
-owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API change means a new RC.
+was released on 2026-12-03. `1.0.0-RC.2` adds CopyObject on Vert.x 5.2.3, `1.0.0-RC.3` follows
+with the Vert.x 5.2.4 bump and the range metadata, then `1.0.0` (owner decision, 2026-12-04).
+Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API change means a new RC.
 
 ## Tech stack
 - Maven, single module.

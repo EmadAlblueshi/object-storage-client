@@ -8,6 +8,12 @@ plus a presigner. **Not** a clone of the AWS SDK.
 - Buckets: create, head, delete, list (ListBuckets, without pagination).
 - Objects: `putObject` (Buffer); `getObject` (Buffer, size-capped, small objects only);
   `getObjectStream`; `headObject`; `deleteObject`.
+- CopyObject in a single request (owner decision, 2026-12-04, reversing its drop of
+  2026-11-21): within a bucket and between buckets of the same account and region, objects up
+  to 5 GiB, no UploadPartCopy; in `1.0.0-RC.2`. See "Release sequence after 1.0.0-RC.1".
+- Range metadata on object reads (owner decision, 2026-12-04): a range on every read path where
+  it makes sense, and the response's status, `Content-Range` and `Accept-Ranges` before the
+  body; in `1.0.0-RC.3`.
 - `putObject` from a stream or file. Multipart is used internally, only when required, through
   the same operations as the public multipart API below.
 - Multipart uploads of large files uploaded directly by browser and mobile clients (owner
@@ -25,8 +31,11 @@ plus a presigner. **Not** a clone of the AWS SDK.
   to add in 1.x: `x-amz-checksum-*`, `If-None-Match`, signed user metadata,
   `Cache-Control`/`Content-Disposition` on PUT, GET `Content-Encoding`/`Content-Language`/`Expires`
   overrides, presigned DELETE/HEAD.
-- Dropped for 1.0 (owner decision, 2026-11-21): CopyObject, DeleteObjects. Either can be added
-  in 1.x without breaking anything, if the owner asks.
+- Dropped for 1.0 (owner decision, 2026-11-21): DeleteObjects. It can be added in 1.x without
+  breaking anything, if the owner asks. CopyObject, dropped the same day, returns in
+  `1.0.0-RC.2` (owner decision, 2026-12-04).
+- Deferred to `1.1.0` (owner decision, 2026-12-04): conditional reads (`If-Match`,
+  `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`, `If-Range`).
 
 **Non-goals** (never add unless the owner explicitly asks): a public server-side `uploadPart`,
 ACLs, bucket policies, lifecycle, versioning, tagging, SSE/encryption options, object lock,
@@ -51,15 +60,17 @@ published before these gates pass, and the first published version is `1.0.0-RC.
   is that of the commit "Send streamed upload parts as the source's own chunks"; the release commit
   adds only the version. The 8-hour soak ran on the release commit itself, which was tagged once
   the soak passed (see "Phase 6 — release checklist").
-- `1.0.0-RC.2` follows the Vert.x 5.2.4 bump and its own soak.
+- `1.0.0-RC.2` adds CopyObject, on Vert.x 5.2.3, with its own soak (owner decision, 2026-12-04).
+- `1.0.0-RC.3` follows with the Vert.x 5.2.4 bump and the range metadata, with its own soak
+  (owner decision, 2026-12-04; see "Release sequence after 1.0.0-RC.1").
 - Maven orders the versions as intended: `1.0.0-RC.1` < `1.0.0-RC.2` < `1.0.0-RC.10` <
   `1.0.0-SNAPSHOT` < `1.0.0` (checked with Maven 3.10.2's `ComparableVersion`).
 
 **Gates for each release candidate** (published to Maven Central):
 1. **Scope complete.** Everything under "In scope" is implemented: the presigner (Phase 3),
-   streaming uploads (Phase 4) and lean hardening (Phase 5). Step 9 (CopyObject, DeleteObjects)
-   was explicitly dropped by the owner (2026-11-21); both can be added in 1.x without breaking
-   anything.
+   streaming uploads (Phase 4) and lean hardening (Phase 5). Step 9's DeleteObjects was
+   explicitly dropped by the owner (2026-11-21) and can be added in 1.x without breaking
+   anything; its CopyObject returns in `1.0.0-RC.2` (owner decision, 2026-12-04).
 2. **Vert.x idiom audit done and applied.** The library looks, feels and behaves like an
    official Vert.x client. The API shape is final after this gate. The report and the owner's
    decisions on it: [`VERTX_IDIOM_AUDIT.md`](VERTX_IDIOM_AUDIT.md).
@@ -80,8 +91,9 @@ published before these gates pass, and the first published version is `1.0.0-RC.
 
    It asserts flat memory and no leaked connections. It runs on demand, never in regular CI.
    Each release candidate's code gets its own 8-hour run (owner decision, 2026-12-02):
-   `1.0.0-RC.1`'s on Vert.x 5.2.3 with the streamed-upload part-buffer fix, `1.0.0-RC.2`'s after
-   the Vert.x 5.2.4 bump.
+   `1.0.0-RC.1`'s on Vert.x 5.2.3 with the streamed-upload part-buffer fix, `1.0.0-RC.2`'s with
+   CopyObject, still on 5.2.3, and `1.0.0-RC.3`'s after the Vert.x 5.2.4 bump (owner decision,
+   2026-12-04).
 6. **Ceph RGW suites pass:** the shared suites against the opt-in Ceph RGW backend, the gateway
    DigitalOcean Spaces is built on (the `Ceph RGW` workflow, or
    `S3_TEST_CEPH=true mvn test -Dtest='S3Client*CephTest,S3Client*CephTlsTest' -Dsurefire.failIfNoSpecifiedTests=false`)
@@ -128,13 +140,19 @@ first, verified with `mvn verify`, committed by the owner, decisions recorded he
 7. Release `1.0.0-RC.1` once that soak passes, tagging the soaked commit, by the steps in "Phase 6 —
    release checklist": released on 2026-12-03.
 
-`1.0.0-RC.2` follows the Vert.x 5.2.4 bump and its soak. `1.0.0` then waits for gates 7 and 8.
+`1.0.0-RC.2` adds CopyObject on Vert.x 5.2.3, and `1.0.0-RC.3` follows with the Vert.x 5.2.4
+bump and the range metadata, each with its own soak (owner decision, 2026-12-04). `1.0.0` then
+waits for gates 7 and 8.
 
 **After 1.0.0:** an API compatibility check (japicmp or revapi) in CI.
 
-**1.1.0 candidates:** `FileUpload` hashing a range over plain HTTP copies every chunk
-(`chunk.getBytes()`); the reused array `StreamingUpload` hashes through would avoid it. HTTP only:
-production uses HTTPS, which hashes nothing (owner decision, 2026-12-02).
+**1.1.0 candidates:**
+- Conditional reads: `If-Match`, `If-None-Match`, `If-Modified-Since` and `If-Unmodified-Since`
+  on `getObject`, `getObjectStream` and `headObject`, and `If-Range` on ranged reads (owner
+  decision, 2026-12-04; see "Release sequence after 1.0.0-RC.1").
+- `FileUpload` hashing a range over plain HTTP copies every chunk (`chunk.getBytes()`); the
+  reused array `StreamingUpload` hashes through would avoid it. HTTP only: production uses
+  HTTPS, which hashes nothing (owner decision, 2026-12-02).
 
 **Audit numbering:** the idiom audit's decisions ([`VERTX_IDIOM_AUDIT.md`](VERTX_IDIOM_AUDIT.md))
 are A1–A6. They were R1–R6 until 2026-12-03, renamed everywhere they are referenced so they can't
@@ -629,7 +647,7 @@ Order rationale: options come before the transport, which consumes them (endpoin
 | 6 | Object ops | putObject(Buffer) (`Content-Length` always set; content type, user metadata), getObject → Buffer (small objects only, size-capped), **getObjectStream** (issue #36; Range supported), headObject, deleteObject. See "Step 6 requirements" below. The commit says "Closes #36". | Payload signing over HTTP (signed, inline and via `executeBlocking`) and HTTPS (unsigned); the cap (with and without `Content-Length`); getObjectStream backpressure, ranges, errors before the body; special-character keys; runtime-generated data; harness, including `assertReadStreamOnCallerContext`. |
 | 7 | External backend profile (opt-in) | A generic `ExternalBackend` behind `S3TestBackend`, enabled only when `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY` are all set (otherwise skipped, never failed). No provider names, nothing secret in the repo, no CI job: the owner runs it locally. The bucket and object suites become abstract bases with Silo, Silo-TLS and External subclasses. Every created resource has a unique `vertx-s3-it-` name and is deleted in cleanup even on failure. One bucket create/head/delete test; all object tests share one bucket. | Against the external backend: CreateBucket `LocationConstraint`; `UNSIGNED-PAYLOAD` on bodiless and buffered requests (https endpoint); error mapping (`NoSuchKey`, `NoSuchBucket`, HEAD 404, auth errors); put/get/head/delete round trips; `getObjectStream` with backpressure, Range and cancel; special-character keys including empty/`.`/`..` segments and a leading `/`; the getObject cap. |
 | 8 | ListObjectsV2 (issue #32) | Prefix, delimiter, common prefixes, start-after, continuation tokens (the caller pages; no paging helper). `encoding-type=url` with key decoding. | Multi-page listings; special-character keys; harness. |
-| 9 | ~~CopyObject + DeleteObjects~~ **Dropped for 1.0** (owner decision, 2026-11-21; can be added in 1.x without breaking anything) | Copy-source encoding; CopyObject's 200-with-`<Error>`-body case; DeleteObjects with the required `Content-MD5`, quiet mode, per-key errors. | Same pattern; per-key failure reporting. |
+| 9 | ~~CopyObject + DeleteObjects~~ **Dropped for 1.0** (owner decision, 2026-11-21; can be added in 1.x without breaking anything). CopyObject returns in `1.0.0-RC.2` (owner decision, 2026-12-04) | Copy-source encoding; CopyObject's 200-with-`<Error>`-body case; DeleteObjects with the required `Content-MD5`, quiet mode, per-key errors. | Same pattern; per-key failure reporting. |
 
 ### Phase 2 — answers recorded (2026-11-20)
 1. `toJson` leaves the secret out; `fromJson` still accepts it (JSON is therefore not a full round trip for credentials).
@@ -772,7 +790,8 @@ Done in a separate **BREAKING** commit between steps 5 and 6, which revised deci
 - Applied as separate commits, each reviewed diff first: A1 + A2 (codegen annotations,
   exceptions), A3 + A6 (static JSON credentials only, `userMetadata`), A5 (manual), A4 (Phase 3
   presigner signatures).
-- Step 9 (CopyObject, DeleteObjects) is dropped for 1.0 (owner decision, 2026-11-21).
+- Step 9 (CopyObject, DeleteObjects) is dropped for 1.0 (owner decision, 2026-11-21). CopyObject
+  returns in `1.0.0-RC.2` (owner decision, 2026-12-04).
 - **A3 + A6 applied:** `S3CredentialsProvider` and the `credentialsProvider` option are gone;
   `metadata` is `userMetadata` in `S3ObjectMetadata` and `S3PutObjectOptions` (still
   `Map<String, String>`), and `S3PutObjectOptions.putUserMetadata(name, value)` adds or replaces
@@ -1139,8 +1158,8 @@ part uploads. Design decisions (owner, 2026-11-22):
   | Netty buffer leak | a pooled 1 KiB buffer never released, every 100th request (in `impl`) | at the first checkpoint: Netty's leak report, its access record pointing at the injected line |
 - **Pre-bump baseline: the owner's first 8-hour run** (2026-11-30 20:30 to 2026-12-01 04:30 UTC),
   passed. It doesn't satisfy gate 5 (owner decision, 2026-12-02): `1.0.0-RC.1`'s gate run is the
-  8-hour soak of the commit "Release 1.0.0-RC.1" (the part-buffer fix, on Vert.x 5.2.3), and
-  `1.0.0-RC.2`'s follows the Vert.x 5.2.4 bump.
+  8-hour soak of the commit "Release 1.0.0-RC.1" (the part-buffer fix, on Vert.x 5.2.3). Each
+  later release candidate gets its own run (see "Release sequence after 1.0.0-RC.1").
   - The code of the commit "Add an on-demand soak test against Silo (gate 5)"; Vert.x 5.2.3, Netty
     4.2.20.Final, Temurin 25.0.5.1+2; Silo `RELEASE.2026-11-12T00-00-00Z`, ready after 5 min 20 s;
     20 cores, 125 GiB. The documented command with the recording (`-Xmx512m`,
@@ -1251,6 +1270,58 @@ part uploads. Design decisions (owner, 2026-11-22):
   `-DargLine` flags still reach the test JVM.
   - Chosen over reflection: declared once, verified on JDK 25, 21 and 11, and the module itself is
     unchanged.
+
+### Release sequence after 1.0.0-RC.1 (owner decisions, 2026-12-04)
+- **Sequence:** `1.0.0-RC.2` adds CopyObject, on Vert.x 5.2.3. `1.0.0-RC.3` follows with the
+  Vert.x 5.2.4 bump and the range metadata. Conditional reads go to `1.1.0`. Each release
+  candidate changes the public API, and gets its own 8-hour soak (gate 5) and the steps of
+  "Phase 6 — release checklist".
+- **How it came about:** ranged, conditional object reads were first made an exception to the
+  feature freeze for `1.0.0-RC.2` (important and urgent). CopyObject, another exception, then
+  came first, and the reads were split: the range metadata into `1.0.0-RC.3`, the conditions
+  into `1.1.0`.
+- **CopyObject, `1.0.0-RC.2`:** it returns to scope, reversing its drop of 2026-11-21 (step 9);
+  DeleteObjects stays dropped. `1.0.0-RC.1` has no CopyObject: no API, implementation or test.
+  - One request, no UploadPartCopy: within a bucket and between two buckets of the same account
+    and region, objects up to 5 GiB. Whatever can be validated is validated before sending.
+  - `copyObject(sourceBucket, sourceKey, destinationBucket, destinationKey)` and an overload
+    with a codegen-legal options data object: the metadata directive (`COPY` or `REPLACE`), and
+    the content type and user metadata when replacing. Nothing else unless needed.
+  - The result: the new object's ETag and `Last-Modified` from `CopyObjectResult`.
+  - `x-amz-copy-source` URL-encoded (keys with spaces, Unicode, slashes) and signed.
+  - Failures: a `200` whose body is an `<Error>` document fails as an `S3ServiceException`, as
+    CompleteMultipartUpload does; a missing source (`404`), `403` and invalid arguments are
+    distinguishable.
+  - Tests: stub (success, `200` with an `<Error>`, a malformed result, `404`, validation without
+    a request); Silo and Ceph integration (within a bucket, across buckets, `COPY` vs `REPLACE`,
+    content verified by digest, odd keys); context tests; leak detection. Copies join the soak's
+    workload.
+  - Docs: a manual section, a compiling example, the README, AGENTS.md and this plan.
+  - Release: the release commit, its 8-hour soak, the `Release dry run` and `Ceph RGW` workflows
+    on `master`, the tag `v1.0.0-RC.2`, then publishing.
+  - Status: design proposed on 2026-12-04, awaiting approval; nothing is implemented yet.
+- **Range metadata, `1.0.0-RC.3`, and conditional reads, `1.1.0`:** a service that relays HTTP
+  range requests for a large object in a private bucket (for example a video read with seeking)
+  needs a range on every read path, the response's range metadata before the body, and
+  conditions that keep every range on one version of the object. A presigned GET URL that must
+  stay short-lived can't serve a read that outlasts it.
+  - `1.0.0-RC.3`, with the Vert.x 5.2.4 bump: ranges (`bytes=first-last`, `bytes=first-`,
+    `bytes=-suffix`, one per request) validated before any request, on `getObjectStream` and,
+    where it makes sense, the buffered `getObject`; the status (`200`, `206`), `Content-Range`
+    (start, end, total), length, type, ETag, `Last-Modified` and `Accept-Ranges` before the body
+    is read; a `416` distinguishable without parsing messages.
+  - Also in `1.0.0-RC.3`: a read whose consumer disconnects is released and leaks nothing, and
+    the docs say whether its connection is reused or closed; no total-request timeout cuts a
+    multi-GB read, while an idle timeout still ends a stalled one; confirm that a presigned GET
+    signs only `host`, so `Range` stays unsigned. Stub, Silo and Ceph tests, with any server
+    difference recorded; ranged reads and a cancel mid-range in the soak; a manual section and a
+    compiling example relaying a `Range` request to an `HttpServerResponse`.
+  - `1.1.0`: `If-Match`, `If-None-Match`, `If-Modified-Since` and `If-Unmodified-Since` on
+    `getObject`, `getObjectStream` and `headObject`, and `If-Range` on ranged reads, as S3
+    defines them; `304`, `412` and an object changed between ranges distinguishable without
+    parsing messages.
+  - Status: a design covering both was proposed on 2026-12-04. It is revisited for `1.0.0-RC.3`
+    once `1.0.0-RC.2` is released.
 
 ### Unreproduced build failure (2026-11-22, during step 4b)
 One `mvn test` run (an incremental build: a clean main-only compile, then edited test files)
@@ -1403,8 +1474,11 @@ the concrete steps.
     - `Ceph RGW` #1, dispatched: the workflow's first run, the suites on JDK 21.
   - Signing and the snapshot deploy are thus proven with `actions/setup-java@v6`, which leaves the
     GPG passphrase out of `settings.xml`: maven-gpg-plugin reads `MAVEN_GPG_PASSPHRASE` itself.
-- [ ] Release `1.0.0-RC.2` after the Vert.x 5.2.4 bump and its own 8-hour soak (gate 5), by steps 2
-  to 7 above.
+- [ ] Release `1.0.0-RC.2`, CopyObject on Vert.x 5.2.3 (owner decision, 2026-12-04), by steps 2
+  to 7 above: the release commit, its 8-hour soak (gate 5), the `Ceph RGW` and `Release dry run`
+  workflows on `master`, the tag `v1.0.0-RC.2`, publishing.
+- [ ] Release `1.0.0-RC.3` after the Vert.x 5.2.4 bump and the range metadata, with its own
+  8-hour soak (gate 5), by steps 2 to 7 above.
 - [ ] Publish the generated manual (e.g. GitHub Pages, from `mvn -DskipTests package site`) and
   link it from the README's "Documentation" section instead of the manual's source.
 - [x] Gate 6 for `1.0.0-RC.1`: the Ceph suites green locally (2026-11-26, and 2026-12-02 on its
