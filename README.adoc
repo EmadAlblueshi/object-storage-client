@@ -234,11 +234,16 @@ pool.
 
 *Graceful shutdown.* A client created in a verticle is closed when the verticle is undeployed, and
 any other client when its `Vertx` instance is closed, so closing Vert.x on `SIGTERM` closes the
-client. Closing aborts the streamed and file uploads still running (except one already completing):
-they leave no parts behind, but they fail. Stop taking new work first (fail the readiness probe,
-stop the HTTP server), let the transfers in flight finish within `terminationGracePeriodSeconds`,
-then close. A cleanup job using `listMultipartUploads` finds the presigned multipart uploads whose
-completion was interrupted.
+client. The streamed and file uploads still running then fail (except one already completing), and
+their multipart uploads stay on the server: Vert.x closes the client's connections at the same time
+as the client, so the aborts fail. Stop taking new work first (fail the readiness probe, stop the
+HTTP server), let the transfers in flight finish within `terminationGracePeriodSeconds`, then close.
+A cleanup job using `listMultipartUploads` finds the multipart uploads left behind: presigned
+uploads whose completion was interrupted, and uploads cut off by a shutdown. Set an idle timeout
+(`HttpClientOptions.setIdleTimeout`), longer than the longest copy: an upload that fails, or is cut
+off, while the storage or the network has stopped taking its data keeps its connection until an
+idle timeout or the server closes it, and closing Vert.x waits for that (a known issue of Vert.x
+5.2.3).
 
 *Endpoints.* The client can reach the storage at an in-cluster address while presigned URLs point
 to the public one: set `setPublicEndpoint`. The URL's host is signed, so an ingress or proxy in

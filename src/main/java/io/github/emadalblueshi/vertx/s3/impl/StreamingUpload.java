@@ -33,7 +33,9 @@ import io.vertx.core.streams.ReadStream;
  *   is hashed ({@code UNSIGNED-PAYLOAD}).</li>
  *   <li>On any failure (source, part, completion, the part limit, or the client closing) the
  *   source is paused, an in-flight request is allowed to settle, the multipart upload is aborted,
- *   and the result fails with the original cause; a failed abort is attached as suppressed.</li>
+ *   and the result fails with the original cause; a failed abort is attached as suppressed. When
+ *   the client closes, a part in flight is reset instead, so the abort goes out while the
+ *   transport is still open; a completion (or single PutObject) in flight is left to finish.</li>
  * </ul>
  */
 final class StreamingUpload implements ActiveUpload {
@@ -58,6 +60,8 @@ final class StreamingUpload implements ActiveUpload {
   private byte[] hashCopy;
   /** The part whose request is in flight, while its chunks are being written. */
   private PartChunks sending;
+  /** The request of the part in flight; reset when the client closes. */
+  private Transport.StreamedExchange partRequest;
   private final Deque<Buffer> backlog = new ArrayDeque<>();
   private final List<S3CompletedPart> parts = new ArrayList<>();
   private String uploadId;
@@ -97,12 +101,17 @@ final class StreamingUpload implements ActiveUpload {
   }
 
   /**
-   * Fails the upload because the client is closing; the Future completes once the upload is
-   * aborted (or finished anyway).
+   * Fails the upload because the client is closing, resetting the part in flight; the Future
+   * completes once the upload is aborted (or finished anyway).
    */
   @Override
   public Future<Void> abortOnClose() {
-    caller.execute(() -> fail(new S3ClientException("The S3 client was closed during the upload", null)));
+    caller.execute(() -> {
+      fail(new S3ClientException("The S3 client was closed during the upload", null));
+      if (partRequest != null) {
+        partRequest.reset(failure);
+      }
+    });
     return result.future().transform(ar -> caller.succeeded(null));
   }
 
@@ -176,6 +185,7 @@ final class StreamingUpload implements ActiveUpload {
       .onComplete(ar -> {
         busy = false;
         sending = null;
+        partRequest = null;
         if (ar.succeeded()) {
           parts.add(new S3CompletedPart(partNumber, ar.result()));
         } else if (failure == null) {
@@ -195,7 +205,8 @@ final class StreamingUpload implements ActiveUpload {
   /** Sends a part as a streamed body with its exact length; the Future gives its ETag. */
   private Future<String> sendPart(String uploadId, int partNumber, PartChunks body, String payloadHash) {
     sending = body;
-    return client.uploadPartStreamed(caller, bucket, key, uploadId, partNumber, body, body.length(), payloadHash).response
+    partRequest = client.uploadPartStreamed(caller, bucket, key, uploadId, partNumber, body, body.length(), payloadHash);
+    return partRequest.response
       .compose(response -> {
         String etag = response.headers.get(HttpHeaders.ETAG);
         return etag == null || etag.isEmpty()

@@ -328,10 +328,10 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
     reused array.
 
   A stream over 10,000 parts (78 GiB) fails with an `S3ClientException`. Every failure
-  (source, part, completion, limit, client close) lets an in-flight request settle, aborts the
-  multipart upload and fails with the original cause; a failed abort is attached as suppressed.
-  Closing the client aborts the streamed uploads in progress before the transport closes; one
-  whose completion (or single PutObject) is already in flight finishes instead.
+  (source, part, completion, limit) lets an in-flight request settle, aborts the multipart upload
+  and fails with the original cause; a failed abort is attached as suppressed. Closing the client
+  resets a part in flight instead of waiting for it; a completion (or single PutObject) already in
+  flight may finish (see "Closing the client" below).
 - File uploads (`putFile`, `impl.FileUpload`; owner decision, 2026-11-22): the file's size is read
   (`FileSystem.props`) and the file opened (then closed) on the caller's context before any
   request, so a missing file, a directory or a file over 5 TiB fails without contacting the
@@ -344,8 +344,31 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   `UNSIGNED-PAYLOAD`; plain HTTP reads each range twice, hashing it first. A file changed in
   place without a length change isn't detected. On failure or client close, the requests in
   flight are reset, and once they settle the upload is aborted; a completion already in flight
-  finishes instead. Every handle is closed. File
-  problems are `S3ClientException`s; S3 failures pass through.
+  may finish (see "Closing the client" below). Every handle is closed. File problems are
+  `S3ClientException`s; S3 failures pass through.
+- Closing the client (`close()`) fails every upload in progress at once, waits at most
+  `S3ClientImpl.CLOSE_GRACE_MILLIS` (10 s) for their aborts and for completions already in
+  flight, then closes the transport, which fails whatever still waits (a connection in the known
+  issue below excepted). The grace is a Vert.x `Timer` (`Vertx.timer`), which, unlike `setTimer`,
+  isn't cancelled when the context that created it closes. An abort that didn't finish is
+  attached as suppressed; its multipart upload stays on the server, where `listMultipartUploads`
+  finds it. On undeploy and `Vertx.close()`, Vert.x closes the client's `HttpClient` at the same
+  time as the client, so the aborts fail and the multipart uploads stay on the server: an open
+  gap, recorded under "Known issues" in the plan (owner decision, 2026-12-04: the fix is for the
+  client to own its `HttpClient`'s lifecycle, not for users to call `close()` in `stop()`). Until
+  it is fixed, the docs promise no abort on undeploy or `Vertx.close()`.
+- **Known issue: a reset request can keep its connection** (Vert.x 5.2.3; owner decision,
+  2026-12-04). Resetting an HTTP/1.1 request closes its connection, and Vert.x first writes out
+  whatever is queued for it, without limit, while `HttpClient.close()` and `shutdown(timeout)`
+  leave a connection that is already closing alone. So when an upload fails, or the client
+  closes, while a request's bytes are still queued, because the server or the network stopped
+  taking them, the connection stays open until an idle timeout (`HttpClientOptions.setIdleTimeout`)
+  or the server closes it, and `close()`, an undeploy or `Vertx.close()` waits for it. A Vert.x
+  bug, not filed yet: the upstream report is drafted and its filing is pending (see "Known issues"
+  in the plan); still present on `5.2.4-SNAPSHOT` and `master` (checked 2026-12-04).
+  The library doesn't work around it (owner decision, 2026-12-04: no workarounds): the docs
+  recommend an idle timeout in production, and the tests of this case set one. Remove this entry
+  and the docs' notes once a Vert.x release fixes it (see "Known issues" in the plan).
 - Large objects are never buffered in memory. `getObject` (Buffer) is for small objects only and
   is size-capped: it fails with an `S3ClientException` pointing to `getObjectStream` instead of
   buffering a body over the cap. `getObjectStream` streams the body with backpressure.
@@ -593,7 +616,15 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   records. `NettyLeakCheckTest` is the control: a buffer leaked on purpose is reported. Netty's
   leak reports are captured, not printed. A stub server that stops reading is a paused TCP server:
   Vert.x's HTTP server drops a paused request's pooled body buffers unreleased when the connection
-  closes.
+  closes. Such tests fix both socket buffers (client send 64 KiB, server receive 4 KiB) and write
+  chunks of 1 MiB, more than the sockets and the paused server can hold, so bytes stay queued from
+  the first chunk on whatever the timing (Vert.x's write queue reports full after 16 messages, not
+  after a number of bytes). A request reset with bytes queued keeps its connection until an idle
+  timeout closes it (the known issue under "S3 conventions"), so these tests set a 1 s idle
+  timeout, wait for nothing it can preempt, and check only what holds whether it fires before or
+  after the test's own steps. A closed connection is counted through a metrics SPI, which hears of
+  it once Netty reports the channel inactive, possibly after `close()` has completed: wait for the
+  count.
 - **Soak** (release gate 5, `soak.S3ClientSoakTest`; owner decisions, 2026-11-26): on demand only,
   never in CI. Eight workers, one verticle each, share one client against a dedicated Silo over
   HTTPS, with paranoid leak detection. Silo's data is on a tmpfs, and deleted objects' data is

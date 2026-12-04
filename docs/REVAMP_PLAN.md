@@ -1374,12 +1374,56 @@ part uploads. Design decisions (owner, 2026-11-22):
       gave up).
     So an idle timeout shorter than a copy makes its outcome unknown, the case the javadoc
     already covers: the docs step sets the guidance from these numbers.
+- **Known bug in `1.0.0-RC.1`: `close()` could hang** (owner decision, 2026-12-04: a release
+  blocker, R1 and R4, handled in its own step before the soak).
+  - What happened: an upload that failed, or whose client was closed, while a part or file range
+    was still being written to a server that had stopped reading reset its request. Resetting an
+    HTTP/1.1 request closes its connection, and Vert.x 5.2.3 first writes out what is queued,
+    without limit, while `HttpClient.close()` leaves a connection already closing alone: the
+    connection never closed, and `close()` never completed. Closing also waited without limit for
+    a streamed upload's part in flight to settle, and for every abort, one after the other.
+  - Found as an intermittent timeout of
+    `StreamingUploadStubTest.aStalledServerPausesTheFileInsteadOfBuffering`, which reset a range
+    and closed the client: it hung whenever bytes were still queued at the reset.
+  - Fixed in `1.0.0-RC.2`, with the public API only: the two library causes.
+    - Closing the client resets a streamed upload's part in flight, as it already did for file
+      ranges, so the abort goes out while the transport is open.
+    - Closing the client fails every upload at once and waits at most 10 seconds (a Vert.x
+      `Timer`; fixed and internal, owner decision, 2026-12-04) for the aborts and for completions
+      already in flight, then closes the transport, which fails whatever still waits. An abort
+      that didn't finish is attached as suppressed, and its multipart upload stays on the server,
+      where `listMultipartUploads` finds it.
+  - Not worked around (owner decision, 2026-12-04: no workarounds): the Vert.x bug, now a known
+    issue that an idle timeout covers (see "Known issues"). A first design also reset a streamed
+    request only once its last write had completed, leaving the rest to `HttpClient.close()`; it
+    was dropped as a workaround of the Vert.x bug.
+  - Tests (`TransportStubTest`, `StreamingUploadStubTest`): the stalled-server tests fix both
+    socket buffers and write 1 MiB chunks, more than the sockets and the paused server can hold,
+    so bytes are queued whatever the timing, and set a 1 s idle timeout, which closes the
+    connection the reset leaves open. They wait for nothing the idle timeout can preempt and check
+    only what holds in every order (diagnostic runs, not committed, made it fire after the close,
+    before the close, and before the file paused): `close()` completes, the connection is released
+    (counted through a metrics SPI) and every file handle is closed; a request reset with bytes
+    queued fails, and closing the transport completes. A part in flight is reset on close, and the
+    abort is sent before the close completes; an abort never answered holds the close for the
+    (shortened) grace only; undeploy during an unanswered abort completes on all three threading
+    models. With the part reset taken out, its test failed after the 10-second grace; with the
+    grace taken out, the unanswered-abort test timed out.
 - **`S3ClientException.isRequestSent()`, `1.0.0-RC.3`** (owner decision, 2026-12-04): an
   `S3ClientException` means either that nothing was sent (an argument check, a closed client) or
   that the request was sent and the outcome is unknown (a lost connection, an idle timeout, a
   close during the request, an unreadable result). Only its message tells which today, for every
   operation: an R2 gap for the whole library, not only CopyObject. `isRequestSent()` tells them
   apart. It is additive, so it goes into `1.0.0-RC.3`, before `1.0.0`, not into `1.0.0-RC.2`.
+- **The stalled-server stub, `1.0.0-RC.3`** (owner decision, 2026-12-04): on Vert.x 5.2.3 a
+  paused HTTP server drops a paused request's pooled body buffers unreleased when the connection
+  closes (Vert.x issue #6589, fixed by PR #6597, merged into the `5.2` branch on 2026-11-26 for
+  5.2.4), so `StreamingUploadStubTest`'s stalled server is a paused TCP server, a test-only
+  workaround. Checked on `5.2.4-SNAPSHOT` (build `5.2.4-20261204.064211-52`, built after PR #6597
+  was merged) under paranoid leak detection, in a scratch copy: with a paused HTTP server again,
+  the stalled-server test leaked nothing in four runs (on 5.2.3 it leaked in four of four), and the
+  six stub suites passed. `1.0.0-RC.3` removes the workaround after the bump to 5.2.4, which
+  carries the fix for #6589 (PR #6597), once the same two runs pass on the released 5.2.4.
 - **Range metadata, `1.0.0-RC.3`, and conditional reads, `1.1.0`:** a service that relays HTTP
   range requests for a large object in a private bucket (for example a video read with seeking)
   needs a range on every read path, the response's range metadata before the body, and
@@ -1402,6 +1446,49 @@ part uploads. Design decisions (owner, 2026-11-22):
     parsing messages.
   - Status: a design covering both was proposed on 2026-12-04. It is revisited for `1.0.0-RC.3`
     once `1.0.0-RC.2` is released.
+
+### Known issues (owner decision, 2026-12-04)
+- **A reset request can keep its connection, and closing waits for it** (Vert.x 5.2.3; R1 and
+  R4). Vert.x closes the connection of an HTTP/1.1 request reset while its bytes are still queued
+  only once they are written, and `HttpClient.close()` and `shutdown(timeout)` leave a connection
+  already closing alone. In this library, an upload that fails, or whose client is closed, while a
+  part or file range is stuck that way (the server or the network stopped taking it) keeps its
+  connection, and `close()`, an undeploy or `Vertx.close()` waits for it, until an idle timeout
+  (`HttpClientOptions.setIdleTimeout`) or the server closes it.
+  - Reproducer (plain Vert.x 5.2.3, no library code, kept outside the repository): a
+    `java.net.ServerSocket` that accepts and never reads, 64 KiB socket buffers, a `PUT` with
+    `Content-Length: 8388608` written as eight 1 MiB buffers, then `request.reset()`,
+    `request.connection().close()` or `HttpClient.shutdown(2 s)`, then `HttpClient.close()`: the
+    Future never completes and the socket stays open; with a 2 s idle timeout it completes after
+    about 2 s. Undeploying the verticle that created the `HttpClient`, or closing Vert.x, after the
+    reset doesn't complete either, and completes after about 2 s with the idle timeout. The same
+    on Java 11, 21 and 25.
+  - Upstream: not filed yet. The report is drafted (the reproducer, an analysis of the 5.2.3 code
+    and a suggested fix); its filing is pending, and the issue link goes here once it is filed.
+    Still present on `5.2.4-SNAPSHOT` (build `5.2.4-20261204.064211-52`, the `5.2` branch) and on
+    `master` (`5.3.0-SNAPSHOT`, build `5.3.0-20261204.052759-124`), checked 2026-12-04: the
+    reproducer gives the same output, and the code involved (`VertxConnection.writeClose`, its
+    `ShutdownEvent` handling) is unchanged. A different bug from #6589 (fixed by PR #6597, which
+    that `5.2.4-SNAPSHOT` build already includes).
+  - In the library: no workaround. The docs recommend an idle timeout in production (the
+    `close()` javadoc, the manual's "Closing", the README's "Graceful shutdown"), AGENTS.md
+    records the issue, and the stalled-server stub tests set a 1 s idle timeout.
+  - Removal: when a Vert.x release fixes it, the bump to that release runs the reproducer and the
+    stalled-server tests without the idle timeout. Once they pass, the bump removes the docs'
+    notes, the AGENTS.md entry, this entry and the tests' idle timeout.
+- **Undeploy and `Vertx.close()` can leave multipart uploads on the server** (found 2026-12-04;
+  also in `1.0.0-RC.1`; R4). The client's own close hook and its `HttpClient` are registered on
+  the same context (or on the `Vertx`), and Vert.x's `CloseFuture` closes all of its hooks at
+  once. So the aborts of the uploads in progress fail ("Client is closed", attached as
+  suppressed), and their multipart uploads stay on the server. Measured in a scratch copy, on all
+  three threading models and on `Vertx.close()`: no abort reached the server, while with an
+  explicit `close()` every one did.
+  - Not fixed by asking users to call `close()` in `stop()` (owner decision, 2026-12-04): the
+    client must own its `HttpClient`'s lifecycle, so that Vert.x can't close it before the aborts
+    are sent. The design is a separate step.
+  - Until then, the docs (the README's "Graceful shutdown", the manual's "Closing", the `close()`
+    javadoc) promise no abort on undeploy or `Vertx.close()`, and say that such uploads stay on
+    the server, where `listMultipartUploads` finds them.
 
 ### Unreproduced build failure (2026-11-22, during step 4b)
 One `mvn test` run (an incremental build: a clean main-only compile, then edited test files)

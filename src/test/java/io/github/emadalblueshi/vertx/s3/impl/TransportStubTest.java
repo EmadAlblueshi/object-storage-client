@@ -42,6 +42,8 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.net.HostAndPort;
+import io.vertx.core.net.NetServerOptions;
+import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.PemKeyCertOptions;
 import io.vertx.core.net.PemTrustOptions;
 import io.vertx.junit5.VertxExtension;
@@ -496,6 +498,39 @@ class TransportStubTest {
       assertEquals(0, requests.get(), "no request completed");
       testContext.completeNow();
     })));
+  }
+
+  /**
+   * A streamed request reset while bytes are still queued for a server that stopped reading fails,
+   * and closing the transport completes: Vert.x 5.2.3 closes the connection of a request reset with
+   * bytes queued only once they are written, which never happens here, so closing waits until the
+   * connection's 1 s idle timeout closes it (a known issue, see "Known issues" in
+   * {@code docs/REVAMP_PLAN.md}). One chunk is more than the fixed socket buffers and the paused
+   * server can hold, so bytes are queued whatever the timing. The idle timeout may fire before the
+   * reset, even before the request is open: nothing waits for a step it can preempt, and every
+   * check holds in either order.
+   */
+  @Test
+  void streamedRequestResetWithBytesQueuedIsClosedByTheIdleTimeout(VertxTestContext testContext) {
+    vertx.createNetServer(new NetServerOptions().setReceiveBufferSize(4 * 1024)).connectHandler(NetSocket::pause)
+      .listen(0, "localhost")
+      .compose(stalled -> {
+        S3ClientOptions options = options(stalled.actualPort(), false);
+        options.getHttpClientOptions().setSendBufferSize(64 * 1024).setIdleTimeout(1);
+        Transport transport = new Transport(vertx, ClientConfig.from(options));
+        ScriptedReadStream body = pausedSource();
+        Transport.StreamedExchange exchange = transport.executeStreamed(ContextSupport.capture(vertx),
+          S3Request.object(HttpMethod.PUT, "bucket", "k", List.of(), null).withPayloadHash(S3SignatureV4.UNSIGNED_PAYLOAD),
+          body, 8 * 1024 * 1024);
+        body.whenResumed()
+          .compose(v -> body.emit(Buffer.buffer(new byte[1024 * 1024])))
+          .onComplete(ar -> exchange.reset(new S3ClientException("closing", null)));
+        return exchange.response
+          .transform(ar -> transport.close())
+          .onSuccess(v -> testContext.verify(() -> assertInstanceOf(S3ClientException.class, exchange.response.cause())))
+          .eventually(stalled::close);
+      })
+      .onComplete(testContext.succeedingThenComplete());
   }
 
   private ScriptedReadStream pausedSource() {

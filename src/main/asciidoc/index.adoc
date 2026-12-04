@@ -213,11 +213,12 @@ per upload; prefer it when the data is already in a file.
 
 Both forms send the ETag of the object, or of the multipart upload (`"…-N"`), as the result. If
 anything fails (the stream, the file, a part, the completion) or the client is closed during the
-upload, the multipart upload is aborted, so no parts are left behind, and the future fails with the
-original cause: the stream's own exception if the stream failed. An upload already completing when
-the client is closed finishes. Over plain HTTP each part is signed with its SHA-256: streamed parts
-are hashed as they arrive, and file parts are read twice, once to hash them. Over HTTPS nothing is
-hashed (`UNSIGNED-PAYLOAD`).
+upload, the multipart upload is aborted, so that no parts are left behind, and the future fails with
+the original cause: the stream's own exception if the stream failed. If the abort fails too, it is
+attached as suppressed, and the multipart upload stays on the server, where `listMultipartUploads`
+finds it. An upload already completing when the client is closed may still finish (see "Closing").
+Over plain HTTP each part is signed with its SHA-256: streamed parts are hashed as they arrive, and
+file parts are read twice, once to hash them. Over HTTPS nothing is hashed (`UNSIGNED-PAYLOAD`).
 
 === Downloading small objects
 
@@ -593,6 +594,23 @@ attached as causes are kept as they are: they describe connection, TLS and proto
 Presigned URLs are bearer tokens: never log them (see "Rules for presigned URLs").
 
 == Closing
+
+Closing the client releases its connections. Uploads in progress fail: their requests in flight are
+reset and their multipart uploads aborted. Closing waits at most 10 seconds for those aborts, and
+for an upload already completing, then closes the connections, which fails whatever still waits. A
+multipart upload whose abort didn't finish in time stays on the server, where
+`listMultipartUploads` finds it.
+
+A client created inside a verticle is closed when the verticle is undeployed, and any other client
+when its `Vertx` instance is closed. Vert.x then closes the client's connections at the same time as
+the client, so the aborts fail: the uploads in progress fail, and their multipart uploads stay on
+the server.
+
+Set an idle timeout in production (`HttpClientOptions.setIdleTimeout`), longer than the longest
+copy, which may send nothing until it is done. Known issue (Vert.x 5.2.3): an upload that fails, or
+that closing cuts off, while the server or the network has stopped taking its data leaves its
+connection open until an idle timeout or the server closes it, and closing the client, undeploying
+its verticle or closing Vert.x waits for that.
 
 [source,$lang]
 ----

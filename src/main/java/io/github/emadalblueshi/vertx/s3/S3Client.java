@@ -152,10 +152,10 @@ public interface S3Client {
    * 16 MiB (two parts), about 8 MiB while the server keeps up. So the stream must not change a
    * buffer after emitting it. A stream is limited to 10,000 parts (78 GiB; upload larger files with
    * {@link #putFile(String, String, String)}). If the stream fails, a part or the completion
-   * fails, or the client is closed, the multipart upload is aborted and the Future fails with the
-   * original cause (the stream's own exception if the stream failed); an upload already completing
-   * when the client is closed finishes. With invalid arguments the stream isn't read and stays
-   * paused.
+   * fails, or the client is closed (see {@link #close()}), the multipart upload is aborted and the
+   * Future fails with the original cause (the stream's own exception if the stream failed); an
+   * upload already completing when the client is closed may still finish. With invalid arguments
+   * the stream isn't read and stays paused.
    *
    * @param bucket the bucket name
    * @param key the object key
@@ -189,9 +189,9 @@ public interface S3Client {
    * once, whose part size grows with the file: 8 MiB up to 78 GiB, then the smallest multiple of
    * 8 MiB that fits it in 10,000 parts. Over plain HTTP each range is read twice, to sign it with
    * its SHA-256 first. A file that shrinks during the upload fails it; a file changed in place
-   * without changing its length is uploaded as found. On failure, or when the client is closed,
-   * the requests in flight are reset and the multipart upload is aborted. Every file handle is
-   * closed. File problems fail with an {@link S3ClientException}.
+   * without changing its length is uploaded as found. On failure, or when the client is closed
+   * (see {@link #close()}), the requests in flight are reset and the multipart upload is aborted.
+   * Every file handle is closed. File problems fail with an {@link S3ClientException}.
    *
    * @param bucket the bucket name
    * @param key the object key
@@ -444,6 +444,21 @@ public interface S3Client {
   /**
    * Closes the client and releases its HTTP connections. Idempotent. Operations started after
    * {@code close()} fail with an {@link S3ClientException}.
+   * <p>
+   * Uploads in progress ({@code putObject} from a stream, {@code putFile}) fail: their requests in
+   * flight are reset and their multipart uploads aborted. Closing waits at most 10 seconds for
+   * those aborts, and for an upload already completing, then closes the connections, which fails
+   * whatever still waits. A multipart upload whose abort didn't finish stays on the server, where
+   * {@link #listMultipartUploads(String, String)} finds it. When the client is closed because its
+   * verticle is undeployed or its {@code Vertx} is closed, Vert.x closes the connections at the
+   * same time, so the aborts fail and the multipart uploads stay on the server.
+   * <p>
+   * Known issue (Vert.x 5.2.3): an upload that fails, or that closing cuts off, while the server
+   * or the network has stopped taking its data leaves its connection open until an idle timeout
+   * ({@code HttpClientOptions.setIdleTimeout}) or the server closes it, and closing waits for
+   * that. Set an idle timeout in production, longer than the longest
+   * {@linkplain #copyObject(String, String, String, String) copy}, which may send nothing until it
+   * is done.
    *
    * @return a future completed on the caller's context once the client is closed
    */

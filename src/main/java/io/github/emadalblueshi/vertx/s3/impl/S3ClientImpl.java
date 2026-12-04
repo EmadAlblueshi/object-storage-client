@@ -6,6 +6,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -27,6 +29,8 @@ import io.github.emadalblueshi.vertx.s3.S3PutObjectOptions;
 import io.github.emadalblueshi.vertx.s3.S3ServiceException;
 import io.github.emadalblueshi.vertx.s3.S3UploadedPart;
 import io.vertx.core.Future;
+import io.vertx.core.Promise;
+import io.vertx.core.Timer;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.file.AsyncFile;
@@ -51,6 +55,11 @@ public final class S3ClientImpl implements S3Client {
   private static final String US_EAST_1 = "us-east-1";
   /** The part size of streamed uploads, whose length isn't known: 10,000 parts make 78 GiB. */
   static final int STREAM_PART_SIZE = 8 * 1024 * 1024;
+  /**
+   * How long closing the client waits for its uploads to be aborted (or to finish, for one already
+   * completing) before it closes the transport, which fails whatever still waits.
+   */
+  static final long CLOSE_GRACE_MILLIS = 10_000;
   /** Logged once, when a client is created with {@code HttpClientOptions.logActivity} on. */
   static final String WIRE_LOG_WARNING = "HttpClientOptions.logActivity is enabled: Netty logs every byte this S3 "
     + "client sends and receives, below the library, where nothing can be redacted. That includes credentials "
@@ -66,9 +75,17 @@ public final class S3ClientImpl implements S3Client {
   private volatile Future<Void> shutdown;
   /** Streamed uploads in progress, aborted when the client closes. Guarded by {@code this} for additions. */
   private final Set<ActiveUpload> uploads = ConcurrentHashMap.newKeySet();
+  /** {@link #CLOSE_GRACE_MILLIS}, or another value in tests. */
+  private final long closeGraceMillis;
 
   public S3ClientImpl(Vertx vertx, S3ClientOptions options) {
+    this(vertx, options, CLOSE_GRACE_MILLIS);
+  }
+
+  /** A client whose close waits at most {@code closeGraceMillis} for its uploads. For tests. */
+  S3ClientImpl(Vertx vertx, S3ClientOptions options, long closeGraceMillis) {
     this.vertx = Objects.requireNonNull(vertx, "vertx");
+    this.closeGraceMillis = closeGraceMillis;
     this.config = ClientConfig.from(options);
     this.transport = new Transport(vertx, config);
     this.presigner = new S3PresignerImpl(config, transport.signer());
@@ -648,8 +665,9 @@ public final class S3ClientImpl implements S3Client {
   }
 
   /**
-   * Aborts the streamed uploads in progress, one after the other, then closes the transport;
-   * exactly once, and every caller gets the same shutdown Future.
+   * Fails every upload in progress at once (their requests in flight are reset and their multipart
+   * uploads aborted), waits for them for at most the close grace, then closes the transport, which
+   * fails whatever still waits; exactly once, and every caller gets the same shutdown Future.
    */
   private Future<Void> shutdown() {
     Future<Void> current = shutdown;
@@ -658,13 +676,31 @@ public final class S3ClientImpl implements S3Client {
     }
     synchronized (this) {
       if (shutdown == null) {
-        Future<Void> aborted = null;
-        for (ActiveUpload upload : List.copyOf(uploads)) {
-          aborted = aborted == null ? upload.abortOnClose() : aborted.transform(ar -> upload.abortOnClose());
-        }
-        shutdown = aborted == null ? transport.close() : aborted.transform(ar -> transport.close());
+        List<ActiveUpload> active = List.copyOf(uploads);
+        shutdown = active.isEmpty() ? transport.close() : abortAll(active).transform(ar -> transport.close());
       }
       return shutdown;
     }
+  }
+
+  /**
+   * Fails every upload in {@code active}; the Future completes once all have finished, or when the
+   * close grace has passed. The grace is a Vert.x {@link Timer}, which, unlike {@code setTimer},
+   * isn't cancelled when the context it was created on is undeployed.
+   */
+  private Future<Void> abortAll(List<ActiveUpload> active) {
+    Promise<Void> done = ContextSupport.capture(vertx).promise();
+    Timer grace = vertx.timer(closeGraceMillis, TimeUnit.MILLISECONDS);
+    grace.onSuccess(v -> done.tryComplete());
+    AtomicInteger pending = new AtomicInteger(active.size());
+    for (ActiveUpload upload : active) {
+      upload.abortOnClose().onComplete(ar -> {
+        if (pending.decrementAndGet() == 0) {
+          grace.cancel();
+          done.tryComplete();
+        }
+      });
+    }
+    return done.future();
   }
 }
