@@ -61,8 +61,9 @@ published before these gates pass, and the first published version is `1.0.0-RC.
   adds only the version. The 8-hour soak ran on the release commit itself, which was tagged once
   the soak passed (see "Phase 6 — release checklist").
 - `1.0.0-RC.2` adds CopyObject, on Vert.x 5.2.3, with its own soak (owner decision, 2026-12-04).
-- `1.0.0-RC.3` follows with the Vert.x 5.2.4 bump and the range metadata, with its own soak
-  (owner decision, 2026-12-04; see "Release sequence after 1.0.0-RC.1").
+- `1.0.0-RC.3` follows with the Vert.x 5.2.4 bump, the range metadata and
+  `S3ClientException.isRequestSent()`, with its own soak (owner decisions, 2026-12-04; see
+  "Release sequence after 1.0.0-RC.1").
 - Maven orders the versions as intended: `1.0.0-RC.1` < `1.0.0-RC.2` < `1.0.0-RC.10` <
   `1.0.0-SNAPSHOT` < `1.0.0` (checked with Maven 3.10.2's `ComparableVersion`).
 
@@ -141,8 +142,8 @@ first, verified with `mvn verify`, committed by the owner, decisions recorded he
    release checklist": released on 2026-12-03.
 
 `1.0.0-RC.2` adds CopyObject on Vert.x 5.2.3, and `1.0.0-RC.3` follows with the Vert.x 5.2.4
-bump and the range metadata, each with its own soak (owner decision, 2026-12-04). `1.0.0` then
-waits for gates 7 and 8.
+bump, the range metadata and `S3ClientException.isRequestSent()`, each with its own soak (owner
+decisions, 2026-12-04). `1.0.0` then waits for gates 7 and 8.
 
 **After 1.0.0:** an API compatibility check (japicmp or revapi) in CI.
 
@@ -1273,9 +1274,9 @@ part uploads. Design decisions (owner, 2026-11-22):
 
 ### Release sequence after 1.0.0-RC.1 (owner decisions, 2026-12-04)
 - **Sequence:** `1.0.0-RC.2` adds CopyObject, on Vert.x 5.2.3. `1.0.0-RC.3` follows with the
-  Vert.x 5.2.4 bump and the range metadata. Conditional reads go to `1.1.0`. Each release
-  candidate changes the public API, and gets its own 8-hour soak (gate 5) and the steps of
-  "Phase 6 — release checklist".
+  Vert.x 5.2.4 bump, the range metadata and `S3ClientException.isRequestSent()`. Conditional
+  reads go to `1.1.0`. Each release candidate changes the public API, and gets its own 8-hour
+  soak (gate 5) and the steps of "Phase 6 — release checklist".
 - **How it came about:** ranged, conditional object reads were first made an exception to the
   feature freeze for `1.0.0-RC.2` (important and urgent). CopyObject, another exception, then
   came first, and the reads were split: the range metadata into `1.0.0-RC.3`, the conditions
@@ -1320,24 +1321,35 @@ part uploads. Design decisions (owner, 2026-11-22):
     `<Error>` included), on a malformed result, on close, on undeploy of the owning verticle and
     on connection loss. A copy whose result never comes ends only with an `HttpClientOptions` idle
     timeout, and Vert.x sets none by default: until then, only close or undeploy ends it. That
-    holds for every operation: an open point (2026-12-04).
+    holds for every operation. No library default (owner decision, 2026-12-04): the docs step
+    says production clients should set an idle timeout, with the trade-off for long, silent
+    copies, and the integration step measures whether Silo and Ceph send anything during a long
+    copy.
   - **Every failure tells the truth (R2):** an error answered by the server means nothing was
     copied; a `502`, `503` or `504` without an S3 error code may come from a proxy while the copy
     goes on, and counts as unknown. An `S3ClientException` from an argument check or a closed
     client means nothing was sent; any other (connection lost, idle timeout, client closed
     mid-request, unreadable result) means the outcome is unknown. Today only the message tells
-    these two kinds of `S3ClientException` apart: an open point (2026-12-04) for the whole
-    library, not only CopyObject.
+    these two kinds of `S3ClientException` apart; `S3ClientException.isRequestSent()` fixes that
+    for the whole library in `1.0.0-RC.3` (see below).
   - **Every resource is released (R4):** a copy sends no body and holds only a pooled connection.
     Every response, success or error, is read to its end and its connection goes back to the pool,
     open; close, undeploy and connection loss close it. One request leaves no server-side state
     to clean up.
   - Steps, each shown as a diff first: the API, implementation, unit, stub and context tests; the
-    copy integration suites (Silo, Silo-TLS, Ceph, Ceph-TLS, External) and log redaction; the
-    soak; the docs; the release.
+    copy integration suites (Silo, Silo-TLS, Ceph, Ceph-TLS, External), log redaction, and a
+    measurement of whether Silo and Ceph send anything during a long copy; the soak; the docs,
+    with the idle-timeout guidance and a "Core principles (owner decision, 2026-12-04)" section
+    in AGENTS.md (R1 to R4, R3 marked not applicable); the release.
   - Done: the API (`copyObject` twice, `S3CopyObjectOptions`, `S3MetadataDirective`,
     `S3CopyObjectResult`), the implementation, and the unit, stub (`CopyObjectStubTest`) and
     context tests.
+- **`S3ClientException.isRequestSent()`, `1.0.0-RC.3`** (owner decision, 2026-12-04): an
+  `S3ClientException` means either that nothing was sent (an argument check, a closed client) or
+  that the request was sent and the outcome is unknown (a lost connection, an idle timeout, a
+  close during the request, an unreadable result). Only its message tells which today, for every
+  operation: an R2 gap for the whole library, not only CopyObject. `isRequestSent()` tells them
+  apart. It is additive, so it goes into `1.0.0-RC.3`, before `1.0.0`, not into `1.0.0-RC.2`.
 - **Range metadata, `1.0.0-RC.3`, and conditional reads, `1.1.0`:** a service that relays HTTP
   range requests for a large object in a private bucket (for example a video read with seeking)
   needs a range on every read path, the response's range metadata before the body, and
@@ -1515,8 +1527,8 @@ the concrete steps.
 - [ ] Release `1.0.0-RC.2`, CopyObject on Vert.x 5.2.3 (owner decision, 2026-12-04), by steps 2
   to 7 above: the release commit, its 8-hour soak (gate 5), the `Ceph RGW` and `Release dry run`
   workflows on `master`, the tag `v1.0.0-RC.2`, publishing.
-- [ ] Release `1.0.0-RC.3` after the Vert.x 5.2.4 bump and the range metadata, with its own
-  8-hour soak (gate 5), by steps 2 to 7 above.
+- [ ] Release `1.0.0-RC.3` after the Vert.x 5.2.4 bump, the range metadata and
+  `S3ClientException.isRequestSent()`, with its own 8-hour soak (gate 5), by steps 2 to 7 above.
 - [ ] Publish the generated manual (e.g. GitHub Pages, from `mvn -DskipTests package site`) and
   link it from the README's "Documentation" section instead of the manual's source.
 - [x] Gate 6 for `1.0.0-RC.1`: the Ceph suites green locally (2026-11-26, and 2026-12-02 on its

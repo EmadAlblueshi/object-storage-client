@@ -15,6 +15,8 @@ plus a presigner. **Not** a clone of the AWS SDK.
 - Range metadata on object reads (owner decision, 2026-12-04): a range on every read path where
   it makes sense, and the response's status, `Content-Range` and `Accept-Ranges` before the
   body; in `1.0.0-RC.3`.
+- `S3ClientException.isRequestSent()` (owner decision, 2026-12-04): tells a failure where nothing
+  was sent from one whose outcome is unknown; in `1.0.0-RC.3`.
 - `putObject` from a stream or file. Multipart is used internally, only when required, through
   the same operations as the public multipart API below.
 - Multipart uploads of large files uploaded directly by browser and mobile clients (owner
@@ -63,7 +65,8 @@ revamp roadmap, phases and recorded decisions. Follow it; when it and this file 
 section of [`docs/REVAMP_PLAN.md`](docs/REVAMP_PLAN.md). Release candidates are versioned
 `1.0.0-RC.N` and tagged `v1.0.0-RC.N` (owner decision, 2026-12-02): `1.0.0-RC.1` (Vert.x 5.2.3)
 was released on 2026-12-03. `1.0.0-RC.2` adds CopyObject on Vert.x 5.2.3, `1.0.0-RC.3` follows
-with the Vert.x 5.2.4 bump and the range metadata, then `1.0.0` (owner decision, 2026-12-04).
+with the Vert.x 5.2.4 bump, the range metadata and `S3ClientException.isRequestSent()`, then
+`1.0.0` (owner decisions, 2026-12-04).
 Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API change means a new RC.
 
 ## Tech stack
