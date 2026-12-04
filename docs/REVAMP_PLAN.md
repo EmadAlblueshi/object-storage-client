@@ -1353,7 +1353,13 @@ part uploads. Design decisions (owner, 2026-11-22):
     overrides both, and External keeps the defaults (owner decision, 2026-12-04), unverified
     until gate 7 runs the external profile against real Spaces. A control run with the
     expectations swapped fails exactly those three tests on each server. A successful and a
-    failing copy (wrong secret key) run in the log-redaction suites.
+    failing copy (wrong secret key) run in the log-redaction suites. The soak copies too (owner
+    decision, 2026-12-04): its `copy` operation (weight 8 of 102) copies a fixture (1 KiB, 4 MiB
+    or 24 MiB) from the soak's bucket into a second bucket, keeping the fixture's metadata or, one
+    copy in three, replacing it; it checks the result's ETag and `Last-Modified`, the replaced
+    content type and user metadata, and the copy's content by digest, then deletes the copy. One
+    copy in ten copies a missing source instead and expects a `404`. Checkpoints count the
+    leftover objects in both buckets; the thresholds don't change.
   - Long-copy measurement (2026-12-04, a scratch probe, not committed), the input for the docs
     step's idle-timeout guidance. A 512 MiB random object, uploaded with `putFile` (64 parts of
     8 MiB), was copied over HTTP through a TCP proxy that timestamps every read, on Silo

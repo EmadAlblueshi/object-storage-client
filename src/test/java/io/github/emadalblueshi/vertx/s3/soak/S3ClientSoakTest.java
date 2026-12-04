@@ -47,12 +47,12 @@ import io.vertx.core.metrics.MetricsOptions;
 
 /**
  * Release gate 5, the soak: a mixed workload against a dedicated Silo over HTTPS for
- * {@code S3_SOAK_DURATION} (e.g. {@code 8h}, {@code 15m}). Eight workers share one client, as an
- * application does. Every 30 s a sample is taken under load; at each checkpoint the workers finish
- * their operations, two garbage collections run, Netty reports any leak, and memory, threads, open
- * files, connections, sockets, multipart uploads and leftover objects are measured. A hard
- * violation stops the run at once; the trends are judged at the end. The report goes to
- * {@code target/soak}.
+ * {@code S3_SOAK_DURATION} (e.g. {@code 8h}, {@code 15m}), copies into a second bucket included.
+ * Eight workers share one client, as an application does. Every 30 s a sample is taken under load;
+ * at each checkpoint the workers finish their operations, two garbage collections run, Netty
+ * reports any leak, and memory, threads, open files, connections, sockets, multipart uploads and
+ * leftover objects (in both buckets) are measured. A hard violation stops the run at once; the
+ * trends are judged at the end. The report goes to {@code target/soak}.
  * <p>
  * The test JVM must clear soft references at every garbage collection
  * ({@code -XX:SoftRefLRUPolicyMSPerMB=0}, through {@code -DargLine}): otherwise the JDK's softly
@@ -94,6 +94,8 @@ class S3ClientSoakTest {
   private SoakWorkload workload;
   private SoakProbe probe;
   private String bucket;
+  /** The second bucket, which the copies go to. */
+  private String copies;
   private long started;
   private long warmUpNanos;
   private long leakReports;
@@ -128,7 +130,9 @@ class S3ClientSoakTest {
       HttpClient http = vertx.createHttpClient(backend.httpClientOptions(), new PoolOptions().setHttp1MaxSize(8));
       bucket = TestResources.uniqueBucketName();
       await(client.createBucket(bucket));
-      workload = new SoakWorkload(vertx, client, wrongSecret, capped, http, bucket);
+      copies = TestResources.uniqueBucketName();
+      await(client.createBucket(copies));
+      workload = new SoakWorkload(vertx, client, wrongSecret, capped, http, bucket, copies);
       workload.prepare(files);
       probe = new SoakProbe(backend.endpoint().getPort());
       report.setup = setup(duration, interval, warmUp, startUp);
@@ -215,8 +219,7 @@ class S3ClientSoakTest {
       settle();
       SoakReport.Sample checkpoint = measure();
       checkpoint.uploads = await(client.listMultipartUploads(bucket, null)).size();
-      checkpoint.leftovers = await(client.listObjects(bucket, new S3ListObjectsOptions().setPrefix(SoakWorkload.WORKER_PREFIX)))
-        .getObjects().size();
+      checkpoint.leftovers = leftovers(bucket) + leftovers(copies);
       report.checkpoints.add(checkpoint);
       hardChecks(checkpoint);
     } finally {
@@ -226,6 +229,11 @@ class S3ClientSoakTest {
         stopped = true;
       }
     }
+  }
+
+  /** How many of the workers' objects {@code name} holds: none, once they have finished their operations. */
+  private int leftovers(String name) throws Exception {
+    return await(client.listObjects(name, new S3ListObjectsOptions().setPrefix(SoakWorkload.WORKER_PREFIX))).getObjects().size();
   }
 
   private void hardChecks(SoakReport.Sample c) {

@@ -16,7 +16,9 @@ import java.util.concurrent.TimeUnit;
 import io.github.emadalblueshi.vertx.s3.S3Client;
 import io.github.emadalblueshi.vertx.s3.S3ClientException;
 import io.github.emadalblueshi.vertx.s3.S3CompletedPart;
+import io.github.emadalblueshi.vertx.s3.S3CopyObjectOptions;
 import io.github.emadalblueshi.vertx.s3.S3ListObjectsOptions;
+import io.github.emadalblueshi.vertx.s3.S3MetadataDirective;
 import io.github.emadalblueshi.vertx.s3.S3ObjectStream;
 import io.github.emadalblueshi.vertx.s3.S3PresignPutOptions;
 import io.github.emadalblueshi.vertx.s3.S3PresignUploadPartOptions;
@@ -38,8 +40,8 @@ import io.vertx.core.streams.ReadStream;
 /**
  * The soak's operations, picked by weight. Each verifies its outcome (digests, sizes, statuses,
  * error types) and fails on anything unexpected; an expected error is a success. Every object a
- * worker creates is deleted, and every multipart upload is completed or aborted, by the same
- * operation.
+ * worker creates, a copy in the second bucket included, is deleted, and every multipart upload is
+ * completed or aborted, by the same operation.
  */
 final class SoakWorkload {
 
@@ -53,7 +55,8 @@ final class SoakWorkload {
     CANCEL("cancel", 8),
     LISTING("listing", 8),
     ERRORS("expected error", 10),
-    MULTIPART("multipart lifecycle", 4);
+    MULTIPART("multipart lifecycle", 4),
+    COPY("copy", 8);
 
     final String label;
     final int weight;
@@ -75,6 +78,7 @@ final class SoakWorkload {
   private static final int[] FILE_SIZES = {1024, 9 * MIB, 17 * MIB};
   private static final int[] PRESIGNED_SIZES = {0, 1024, 64 * 1024, MIB};
   private static final String SOURCE_FAILURE = "soak: the source failed on purpose";
+  private static final String COPY_TYPE = "application/x-soak-copy";
 
   private final Vertx vertx;
   private final S3Client client;
@@ -83,13 +87,16 @@ final class SoakWorkload {
   private final S3Presigner presigner;
   private final HttpClient http;
   private final String bucket;
+  /** The second bucket, which the copies go to. */
+  private final String copies;
   /** Every object's content is a prefix (or, for buffered uploads, a slice) of these bytes. */
   private final byte[] random = new byte[25 * MIB];
   private final Map<Integer, byte[]> digests = new TreeMap<>();
   private final Map<Integer, Path> files = new TreeMap<>();
   private final int totalWeight = Arrays.stream(Op.values()).mapToInt(op -> op.weight).sum();
 
-  SoakWorkload(Vertx vertx, S3Client client, S3Client wrongSecret, S3Client capped, HttpClient http, String bucket) {
+  SoakWorkload(Vertx vertx, S3Client client, S3Client wrongSecret, S3Client capped, HttpClient http, String bucket,
+               String copies) {
     this.vertx = vertx;
     this.client = client;
     this.wrongSecret = wrongSecret;
@@ -97,6 +104,7 @@ final class SoakWorkload {
     this.presigner = client.presigner();
     this.http = http;
     this.bucket = bucket;
+    this.copies = copies;
     new Random(20261126).nextBytes(random);
   }
 
@@ -153,12 +161,40 @@ final class SoakWorkload {
         return listing(dice);
       case ERRORS:
         return expectedError(key, dice);
+      case COPY:
+        return copy(key, dice);
       case MULTIPART:
       default:
         return client.createMultipartUpload(bucket, key, null).compose(uploadId -> client.listParts(bucket, key, uploadId)
           .compose(parts -> check(parts.isEmpty(), "a new upload lists parts: " + parts.size())
             .eventually(() -> client.abortMultipartUpload(bucket, key, uploadId))));
     }
+  }
+
+  /**
+   * Copies a fixture into the second bucket, keeping its metadata or replacing it, checks the
+   * result, the replaced metadata and the copy's content, and deletes the copy; or copies a missing
+   * source, which fails with a 404.
+   */
+  private Future<Long> copy(String key, Random dice) {
+    int kind = dice.nextInt(10);
+    if (kind == 0) {
+      return expectFailure(client.copyObject(bucket, key + "-missing", copies, key), S3ServiceException.class, 404);
+    }
+    int size = FIXTURE_SIZES[dice.nextInt(FIXTURE_SIZES.length)];
+    boolean replace = kind >= 7;
+    S3CopyObjectOptions options = replace ? new S3CopyObjectOptions().setMetadataDirective(S3MetadataDirective.REPLACE)
+      .setContentType(COPY_TYPE).putUserMetadata("soak", "copy") : null;
+    return client.copyObject(bucket, FIXTURES + size, copies, key, options)
+      .compose(result -> check(result.getEtag() != null && result.getLastModified() != null,
+        "the copy returned no ETag or Last-Modified"))
+      .compose(v -> !replace ? Future.succeededFuture(0L) : client.headObject(copies, key)
+        .compose(head -> check(COPY_TYPE.equals(head.getContentType()) && Map.of("soak", "copy").equals(head.getUserMetadata()),
+          "the replaced copy has type " + head.getContentType() + " and metadata " + head.getUserMetadata())))
+      .compose(v -> client.getObjectStream(copies, key))
+      .compose(stream -> consume(stream, size, false))
+      .compose(read -> client.deleteObject(copies, key))
+      .map((long) size);
   }
 
   private Future<Long> buffered(String key, Random dice) {
