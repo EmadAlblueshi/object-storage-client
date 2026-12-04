@@ -1409,6 +1409,57 @@ part uploads. Design decisions (owner, 2026-11-22):
     (shortened) grace only; undeploy during an unanswered abort completes on all three threading
     models. With the part reset taken out, its test failed after the 10-second grace; with the
     grace taken out, the unanswered-abort test timed out.
+- **Known bug in `1.0.0-RC.1`: undeploy and `Vertx.close()` didn't abort uploads** (owner
+  decision, 2026-12-04: R4, fixed in its own step before the soak, after the `close()` fix).
+  - What happened: the client registers its close hook with the context it is created on, or with
+    the `Vertx` instance outside a verticle, and Vert.x registered the client's `HttpClient` with
+    the same one. Undeploying the verticle, or closing Vert.x, closes everything registered there
+    at once (`CloseFuture`), so the `HttpClient` was closed while the client was still aborting its
+    uploads: the aborts failed, attached as suppressed, and the multipart uploads stayed on the
+    server. An explicit `close()` aborted them.
+  - Fixed in `1.0.0-RC.2` (owner decision, 2026-12-04): the client owns its `HttpClient`'s
+    lifecycle. `Transport` creates it through `ContextSupport.createOwned`, while a context is
+    current whose close future only the transport closes, so Vert.x registers the `HttpClient`
+    there. Undeploy and `Vertx.close()` close the client, which aborts its uploads within the
+    10-second grace, then closes the `HttpClient` and that scope. The README, the manual, the
+    `close()` javadoc and AGENTS.md promise the aborts on undeploy and `Vertx.close()` again.
+  - Why: cleanup needs a request after the close has started. A multipart upload's parts stay on
+    the server when the connection closes, so the client must send an AbortMultipartUpload after
+    it is told to close, and its `HttpClient` must stay open until then. Vert.x's own `HttpClient`
+    doesn't need that: closing its connections is all its cleanup. vertx-core scopes resources
+    the same way: every deployed verticle's context gets its own `CloseFuture`
+    (`DefaultDeployment`), and the clustered event bus builds its own context with its own
+    `CloseFuture` and closes its client and server itself (`ClusteredEventBus`). Not a
+    workaround: no Vert.x bug is avoided, and closing a scope's resources at once is what
+    `CloseFuture` is for. Asking users to call `close()` in `stop()` was rejected: they would
+    compensate for a library flaw.
+  - Internal APIs (owner decision, 2026-12-04): `io.vertx.core.internal.CloseFuture`,
+    `io.vertx.core.internal.ContextBuilder` and `ContextInternal.dispatch`, confined to
+    `impl.ContextSupport` and listed in `PackagePolicyTest.ALLOWED_INTERNAL_TYPES`. `dispatch`
+    reports an exception to Vert.x instead of throwing it, so `createOwned` catches what creating
+    the `HttpClient` throws and rethrows it, unchanged, after closing the scope. Creating a client
+    on a closed `Vertx` fails as before, with a `RejectedExecutionException` (checked in a scratch
+    copy); `1.0.0-RC.3` makes it a clear `IllegalStateException` (see below).
+  - Tests: `StreamingUploadStubTest` checks that undeploying the verticle that created the client
+    aborts its upload in progress on all three threading models, and that `Vertx.close()` does for
+    a client created in a verticle and for one created outside any: the abort reaches the server
+    and succeeds, and the client's transport, with its scope, is closed. `ContextSupportTest`
+    checks that the caller's context is current again after the creation (event loop, worker,
+    virtual thread, a non-Vert.x thread), that only the owner closes the scope, and that a failure
+    is thrown unchanged, not reported to Vert.x. The registration and lifecycle tests check that
+    closing the client closes its transport. The unanswered-abort undeploy tests now wait for the
+    (shortened) grace, since undeploy no longer closes the `HttpClient` under the abort. Another
+    test closes the client in a verticle that is then undeployed within the (shortened) grace,
+    with the abort unanswered: the close still ends at the grace, because the grace's Vert.x timer
+    isn't cancelled with the verticle's context, and the undeploy completes without waiting for
+    it (an explicit close unregisters the client first). Both calls run in one task on the
+    verticle's event loop, so the undeploy closes the verticle's context before the timer can
+    fire, whatever the timing. Scratch controls: with the `HttpClient` created on the caller's
+    context again, exactly the five new undeploy and `Vertx.close()` tests failed (no abort reached
+    the server, or it failed with "Connection was closed"); with the failure left to `dispatch`,
+    the failure test failed; with `setTimer` instead of `Vertx.timer`, the close-then-undeploy test
+    failed, the close never completing, which no other test showed.
+  - Those five tests join the internal API re-check on every Vert.x bump (AGENTS.md).
 - **`S3ClientException.isRequestSent()`, `1.0.0-RC.3`** (owner decision, 2026-12-04): an
   `S3ClientException` means either that nothing was sent (an argument check, a closed client) or
   that the request was sent and the outcome is unknown (a lost connection, an idle timeout, a
@@ -1424,6 +1475,10 @@ part uploads. Design decisions (owner, 2026-11-22):
   the stalled-server test leaked nothing in four runs (on 5.2.3 it leaked in four of four), and the
   six stub suites passed. `1.0.0-RC.3` removes the workaround after the bump to 5.2.4, which
   carries the fix for #6589 (PR #6597), once the same two runs pass on the released 5.2.4.
+- **`S3Client.create` on a closed `Vertx`, `1.0.0-RC.3`** (owner decision, 2026-12-05): it throws
+  Vert.x's raw `RejectedExecutionException` ("event executor terminated"), as it already did in
+  `1.0.0-RC.1` (checked in a scratch copy, before and after the `HttpClient`'s own scope). It
+  should fail with a clear `IllegalStateException` instead.
 - **Range metadata, `1.0.0-RC.3`, and conditional reads, `1.1.0`:** a service that relays HTTP
   range requests for a large object in a private bucket (for example a video read with seeking)
   needs a range on every read path, the response's range metadata before the body, and
@@ -1457,15 +1512,14 @@ part uploads. Design decisions (owner, 2026-11-22):
   (`HttpClientOptions.setIdleTimeout`) or the server closes it.
   - Reproducer (plain Vert.x 5.2.3, no library code, kept outside the repository): a
     `java.net.ServerSocket` that accepts and never reads, 64 KiB socket buffers, a `PUT` with
-    `Content-Length: 8388608` written as eight 1 MiB buffers, then `request.reset()`,
-    `request.connection().close()` or `HttpClient.shutdown(2 s)`, then `HttpClient.close()`: the
-    Future never completes and the socket stays open; with a 2 s idle timeout it completes after
-    about 2 s. Undeploying the verticle that created the `HttpClient`, or closing Vert.x, after the
-    reset doesn't complete either, and completes after about 2 s with the idle timeout. The same
-    on Java 11, 21 and 25.
-  - Upstream: not filed yet. The report is drafted (the reproducer, an analysis of the 5.2.3 code
-    and a suggested fix); its filing is pending, and the issue link goes here once it is filed.
-    Still present on `5.2.4-SNAPSHOT` (build `5.2.4-20261204.064211-52`, the `5.2` branch) and on
+    `Content-Length: 8388608` written as eight 1 MiB buffers, then `request.reset()` or
+    `request.connection().close()`, then `HttpClient.close()`, or `request.reset()`, then
+    `HttpClient.shutdown(2 s)`: the Future never completes and the socket stays open; with a 2 s
+    idle timeout it completes after about 2 s. Undeploying the verticle that created the
+    `HttpClient`, or closing Vert.x, after the reset doesn't complete either, and completes after
+    about 2 s with the idle timeout. The same on Java 11, 21 and 25.
+  - Upstream: Vert.x issue #6614 (https://github.com/eclipse-vertx/vert.x/issues/6614). Still
+    present on `5.2.4-SNAPSHOT` (build `5.2.4-20261204.064211-52`, the `5.2` branch) and on
     `master` (`5.3.0-SNAPSHOT`, build `5.3.0-20261204.052759-124`), checked 2026-12-04: the
     reproducer gives the same output, and the code involved (`VertxConnection.writeClose`, its
     `ShutdownEvent` handling) is unchanged. A different bug from #6589 (fixed by PR #6597, which
@@ -1473,22 +1527,20 @@ part uploads. Design decisions (owner, 2026-11-22):
   - In the library: no workaround. The docs recommend an idle timeout in production (the
     `close()` javadoc, the manual's "Closing", the README's "Graceful shutdown"), AGENTS.md
     records the issue, and the stalled-server stub tests set a 1 s idle timeout.
-  - Removal: when a Vert.x release fixes it, the bump to that release runs the reproducer and the
-    stalled-server tests without the idle timeout. Once they pass, the bump removes the docs'
+  - Removal: when a Vert.x release fixes #6614, the bump to that release runs the reproducer and
+    the stalled-server tests without the idle timeout. Once they pass, the bump removes the docs'
     notes, the AGENTS.md entry, this entry and the tests' idle timeout.
-- **Undeploy and `Vertx.close()` can leave multipart uploads on the server** (found 2026-12-04;
-  also in `1.0.0-RC.1`; R4). The client's own close hook and its `HttpClient` are registered on
-  the same context (or on the `Vertx`), and Vert.x's `CloseFuture` closes all of its hooks at
-  once. So the aborts of the uploads in progress fail ("Client is closed", attached as
-  suppressed), and their multipart uploads stay on the server. Measured in a scratch copy, on all
-  three threading models and on `Vertx.close()`: no abort reached the server, while with an
-  explicit `close()` every one did.
-  - Not fixed by asking users to call `close()` in `stop()` (owner decision, 2026-12-04): the
-    client must own its `HttpClient`'s lifecycle, so that Vert.x can't close it before the aborts
-    are sent. The design is a separate step.
-  - Until then, the docs (the README's "Graceful shutdown", the manual's "Closing", the `close()`
-    javadoc) promise no abort on undeploy or `Vertx.close()`, and say that such uploads stay on
-    the server, where `listMultipartUploads` finds them.
+
+### Fixed known issues
+- **Undeploy and `Vertx.close()` could leave multipart uploads on the server** (found 2026-12-04;
+  also in `1.0.0-RC.1`; R4; fixed in `1.0.0-RC.2`). The client's own close hook and its
+  `HttpClient` were registered on the same context (or on the `Vertx`), and Vert.x's `CloseFuture`
+  closes all of its hooks at once. So the aborts of the uploads in progress failed ("Client is
+  closed", attached as suppressed), and their multipart uploads stayed on the server. Measured in a
+  scratch copy, on all three threading models and on `Vertx.close()`: no abort reached the server,
+  while with an explicit `close()` every one did. Fixed by the client owning its `HttpClient`'s
+  lifecycle (owner decision, 2026-12-04): see "Known bug in `1.0.0-RC.1`: undeploy and
+  `Vertx.close()` didn't abort uploads" under "Release sequence after 1.0.0-RC.1".
 
 ### Unreproduced build failure (2026-11-22, during step 4b)
 One `mvn test` run (an incremental build: a clean main-only compile, then edited test files)

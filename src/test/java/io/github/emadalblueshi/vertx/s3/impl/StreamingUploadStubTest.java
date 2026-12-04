@@ -35,6 +35,7 @@ import io.github.emadalblueshi.vertx.s3.S3ClientOptions;
 import io.github.emadalblueshi.vertx.s3.S3Credentials;
 import io.github.emadalblueshi.vertx.s3.S3PutObjectOptions;
 import io.github.emadalblueshi.vertx.s3.S3ServiceException;
+import io.vertx.core.Context;
 import io.vertx.core.DeploymentOptions;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
@@ -561,8 +562,8 @@ class StreamingUploadStubTest {
 
   /**
    * Undeploying the verticle that created the client while its abort is unanswered completes on
-   * every threading model: Vert.x closes the client's connections at the same time as the client,
-   * which ends the abort, attached to the upload's failure as suppressed.
+   * every threading model once the close grace (shortened here) has passed: the transport is then
+   * closed, which ends the abort, attached to the upload's failure as suppressed.
    */
   private void undeployDuringAnUnansweredAbort(ThreadingModel threadingModel, VertxTestContext testContext) {
     responder.set(StreamingUploadStubTest::partFailsAndAbortHangs);
@@ -573,13 +574,64 @@ class StreamingUploadStubTest {
       .compose(path -> vertx.deployVerticle(new VerticleBase() {
         @Override
         public Future<?> start() throws Exception {
-          new S3ClientImpl(vertx, stubOptions()).putFile("bucket", "k", path, null, 4, 3, opener).onComplete(upload);
+          new S3ClientImpl(vertx, stubOptions(), 50).putFile("bucket", "k", path, null, 4, 3, opener).onComplete(upload);
           return super.start();
         }
       }, new DeploymentOptions().setThreadingModel(threadingModel)))
       .compose(id -> abortSent.compose(v -> vertx.undeploy(id)))
       .compose(v -> upload.future().transform(ar -> Future.<Void>succeededFuture()))
       .onComplete(testContext.succeeding(v -> testContext.verify(() -> {
+        assertFailedWithUnfinishedAbort(upload.future());
+        assertEquals(opener.opened.get(), opener.closed.get());
+        testContext.completeNow();
+      })));
+  }
+
+  /**
+   * Closing the client in a verticle that is then undeployed within the close grace (shortened
+   * here) still ends the close at the grace: the grace is a Vert.x {@code Timer}, which the
+   * undeploy doesn't cancel. A {@code setTimer} timer would be cancelled with the verticle's
+   * context, and the close would wait for the unanswered abort forever. Both calls are made in one
+   * task on the verticle's event loop, so the stop and context close that the undeploy queues on
+   * that event loop run before the grace timer can, whatever the timing. The undeploy doesn't wait
+   * for the close, because an explicit close unregisters the client from its verticle first.
+   */
+  @Test
+  void closingInAVerticleUndeployedWithinTheGraceEndsAtTheGrace(VertxTestContext testContext) {
+    long grace = 50;
+    responder.set(StreamingUploadStubTest::partFailsAndAbortHangs);
+    Future<Captured> abortSent = arrival("DELETE /bucket/k?uploadId=up-1");
+    RecordingOpener opener = new RecordingOpener();
+    AtomicReference<S3ClientImpl> client = new AtomicReference<>();
+    AtomicReference<Context> verticleContext = new AtomicReference<>();
+    Promise<String> upload = Promise.promise();
+    AtomicLong closeNanos = new AtomicLong();
+    tempFile("abcdefghijkl")
+      .compose(path -> vertx.deployVerticle(new VerticleBase() {
+        @Override
+        public Future<?> start() throws Exception {
+          verticleContext.set(context);
+          client.set(new S3ClientImpl(vertx, stubOptions(), grace));
+          client.get().putFile("bucket", "k", path, null, 4, 3, opener).onComplete(upload);
+          return super.start();
+        }
+      }))
+      .compose(id -> abortSent.map(sent -> id))
+      .compose(id -> {
+        Promise<Void> closedAndUndeployed = Promise.promise();
+        verticleContext.get().runOnContext(v -> {
+          long start = System.nanoTime();
+          Future<Void> closed = client.get().close().andThen(ar -> closeNanos.set(System.nanoTime() - start));
+          Future<Void> undeployed = vertx.undeploy(id);
+          Future.all(closed, undeployed).<Void>mapEmpty().onComplete(closedAndUndeployed);
+        });
+        return closedAndUndeployed.future();
+      })
+      .compose(v -> upload.future().transform(ar -> Future.<Void>succeededFuture()))
+      .onComplete(testContext.succeeding(v -> testContext.verify(() -> {
+        long closeMillis = TimeUnit.NANOSECONDS.toMillis(closeNanos.get());
+        assertTrue(closeMillis >= grace, () -> "the close ended at the grace, not after " + closeMillis + " ms");
+        assertTrue(client.get().transport().isClosed(), "the transport is closed, with its scope");
         assertFailedWithUnfinishedAbort(upload.future());
         assertEquals(opener.opened.get(), opener.closed.get());
         testContext.completeNow();
@@ -789,6 +841,130 @@ class StreamingUploadStubTest {
         assertEquals(List.of(), descriptions());
         testContext.completeNow();
       })));
+  }
+
+  // --- undeploy and Vert.x close -------------------------------------------------------------------
+  // The client's HTTP client is registered with a scope of its own, so undeploying the verticle
+  // that created the client, or closing Vert.x, closes the client while its HTTP client is still
+  // open, and the uploads in progress are aborted. These five tests are part of the internal API
+  // re-check on every Vert.x bump (AGENTS.md).
+
+  @Test
+  void undeployAbortsTheUploadInProgressOnAnEventLoop(VertxTestContext testContext) {
+    undeployAbortsTheUploadInProgress(ThreadingModel.EVENT_LOOP, testContext);
+  }
+
+  @Test
+  void undeployAbortsTheUploadInProgressOnAWorker(VertxTestContext testContext) {
+    undeployAbortsTheUploadInProgress(ThreadingModel.WORKER, testContext);
+  }
+
+  @Test
+  @Tag("virtual-threads")
+  void undeployAbortsTheUploadInProgressOnAVirtualThread(VertxTestContext testContext) {
+    undeployAbortsTheUploadInProgress(ThreadingModel.VIRTUAL_THREAD, testContext);
+  }
+
+  /**
+   * Undeploying the verticle that created the client aborts its streamed upload in progress, as
+   * closing the client does: the abort reaches the server and succeeds, and the client's transport
+   * is closed once the undeploy has completed.
+   */
+  private void undeployAbortsTheUploadInProgress(ThreadingModel threadingModel, VertxTestContext testContext) {
+    responder.set(StreamingUploadStubTest::partOneHangs);
+    Future<Captured> part1Sent = arrival("PUT /bucket/k?partNumber=1&");
+    Future<Captured> abortSent = arrival("DELETE /bucket/k?uploadId=up-1");
+    AtomicReference<S3ClientImpl> client = new AtomicReference<>();
+    AtomicReference<ScriptedReadStream> source = new AtomicReference<>();
+    Promise<String> upload = Promise.promise();
+    vertx.deployVerticle(new VerticleBase() {
+        @Override
+        public Future<?> start() throws Exception {
+          client.set(new S3ClientImpl(vertx, stubOptions()));
+          source.set(new ScriptedReadStream(context));
+          upload(client.get(), source.get(), null, 4).onComplete(upload);
+          return super.start();
+        }
+      }, new DeploymentOptions().setThreadingModel(threadingModel))
+      .compose(id -> source.get().emit("abcd").compose(v -> source.get().emit("e")).compose(v -> part1Sent)
+        .compose(v -> vertx.undeploy(id)))
+      .compose(v -> upload.future().transform(ar -> Future.<Void>succeededFuture()))
+      .onComplete(testContext.succeeding(v -> testContext.verify(() -> {
+        assertTrue(client.get().transport().isClosed(), "the transport is closed");
+        assertAbortedOnClose(upload.future(), abortSent);
+        testContext.completeNow();
+      })));
+  }
+
+  /**
+   * Closing Vert.x undeploys the verticle that created the client, which aborts its streamed
+   * upload in progress: the abort reaches the server and succeeds, and the client's transport is
+   * closed. The checks run when {@code Vertx.close()} has completed, on its own thread: the closed
+   * instance can no longer deliver Future callbacks.
+   */
+  @Test
+  void closingVertxAbortsTheUploadOfAClientCreatedInAVerticle(VertxTestContext testContext) {
+    responder.set(StreamingUploadStubTest::partOneHangs);
+    Future<Captured> part1Sent = arrival("PUT /bucket/k?partNumber=1&");
+    Future<Captured> abortSent = arrival("DELETE /bucket/k?uploadId=up-1");
+    Vertx other = Vertx.vertx();
+    AtomicReference<S3ClientImpl> client = new AtomicReference<>();
+    AtomicReference<ScriptedReadStream> source = new AtomicReference<>();
+    Promise<String> upload = Promise.promise();
+    other.deployVerticle(new VerticleBase() {
+        @Override
+        public Future<?> start() throws Exception {
+          client.set(new S3ClientImpl(vertx, stubOptions()));
+          source.set(new ScriptedReadStream(context));
+          upload(client.get(), source.get(), null, 4).onComplete(upload);
+          return super.start();
+        }
+      })
+      .compose(id -> source.get().emit("abcd").compose(v -> source.get().emit("e")).compose(v -> part1Sent))
+      .onComplete(sent -> other.close().onComplete(closed -> testContext.verify(() -> {
+        assertTrue(sent.succeeded(), "part 1 sent");
+        assertTrue(closed.succeeded(), "Vert.x closed");
+        assertTrue(client.get().transport().isClosed(), "the transport is closed");
+        assertAbortedOnClose(upload.future(), abortSent);
+        testContext.completeNow();
+      })));
+  }
+
+  /**
+   * Closing Vert.x closes a client created outside any verticle, which aborts its streamed upload
+   * in progress: the abort reaches the server and succeeds, and the client's transport is closed.
+   */
+  @Test
+  void closingVertxAbortsTheUploadOfAClientCreatedOutsideAVerticle(VertxTestContext testContext) {
+    responder.set(StreamingUploadStubTest::partOneHangs);
+    Future<Captured> part1Sent = arrival("PUT /bucket/k?partNumber=1&");
+    Future<Captured> abortSent = arrival("DELETE /bucket/k?uploadId=up-1");
+    Vertx other = Vertx.vertx();
+    S3ClientImpl client = new S3ClientImpl(other, stubOptions());
+    ScriptedReadStream source = new ScriptedReadStream(other.getOrCreateContext());
+    Future<String> upload = upload(client, source, null, 4);
+    source.emit("abcd").compose(v -> source.emit("e")).compose(v -> part1Sent)
+      .onComplete(sent -> other.close().onComplete(closed -> testContext.verify(() -> {
+        assertTrue(sent.succeeded(), "part 1 sent");
+        assertTrue(closed.succeeded(), "Vert.x closed");
+        assertTrue(client.transport().isClosed(), "the transport is closed");
+        assertAbortedOnClose(upload, abortSent);
+        testContext.completeNow();
+      })));
+  }
+
+  /** Part 1 is never answered; everything else, the abort included, is answered at once. */
+  private static Future<Reply> partOneHangs(Captured c) {
+    return c.describe().startsWith("PUT /bucket/k?partNumber=1&") ? Promise.<Reply>promise().future() : s3(c);
+  }
+
+  /** The upload failed because its client closed; its abort reached the server and succeeded. */
+  private static void assertAbortedOnClose(Future<String> upload, Future<Captured> abortSent) {
+    assertTrue(abortSent.succeeded(), "the abort reached the server");
+    assertTrue(upload.failed(), "the upload failed");
+    S3ClientException failure = assertInstanceOf(S3ClientException.class, upload.cause());
+    assertEquals("The S3 client was closed during the upload", failure.getMessage());
+    assertEquals(0, failure.getSuppressed().length, () -> "the abort failed: " + failure.getSuppressed()[0]);
   }
 
   // --- helpers -------------------------------------------------------------------------------------

@@ -46,6 +46,10 @@ import io.vertx.core.streams.ReadStream;
  *   <li>Non-2xx responses fail with {@code S3ServiceException} ({@link ErrorMapper}), which never
  *   contains the client's secrets or the request's {@code Authorization} value
  *   ({@link Redaction}); everything else fails with {@link S3ClientException}.</li>
+ *   <li>The HTTP client is registered with a scope of its own ({@link ContextSupport#createOwned}),
+ *   not with the creating verticle's context or the {@code Vertx} instance, so only
+ *   {@link #close()} closes it: when undeploy or {@code Vertx.close()} closes the S3 client, its
+ *   uploads are still aborted through this transport first (owner decision, 2026-12-04).</li>
  * </ul>
  * The returned Futures are created through the {@link ContextSupport.Caller}; the client binds
  * the final result to the caller's context.
@@ -59,12 +63,15 @@ final class Transport {
   static final int MAX_BUFFERED_RESPONSE_SIZE = 4 * 1024 * 1024;
 
   private final ClientConfig config;
+  /** The HTTP client, with the scope it is registered with, which only {@link #close()} closes. */
+  private final ContextSupport.Owned<HttpClientAgent> owned;
   private final HttpClientAgent http;
   private final S3SignatureV4 signer;
 
   Transport(Vertx vertx, ClientConfig config) {
     this.config = config;
-    this.http = vertx.createHttpClient(config.httpClientOptions, config.poolOptions);
+    this.owned = ContextSupport.createOwned(vertx, () -> vertx.createHttpClient(config.httpClientOptions, config.poolOptions));
+    this.http = owned.resource();
     this.signer = new S3SignatureV4(config.region, config.clock);
   }
 
@@ -208,8 +215,14 @@ final class Transport {
     return signer;
   }
 
+  /** Closes the HTTP client, then its scope; completes as the HTTP client's close does. */
   Future<Void> close() {
-    return http.close();
+    return http.close().eventually(owned::close);
+  }
+
+  /** Whether the transport is closed: its HTTP client, then its scope. For tests. */
+  boolean isClosed() {
+    return owned.isClosed();
   }
 
   /** The {@code x-amz-content-sha256} value for {@code request}. Package-private for tests. */

@@ -449,9 +449,8 @@ public interface S3Client {
    * flight are reset and their multipart uploads aborted. Closing waits at most 10 seconds for
    * those aborts, and for an upload already completing, then closes the connections, which fails
    * whatever still waits. A multipart upload whose abort didn't finish stays on the server, where
-   * {@link #listMultipartUploads(String, String)} finds it. When the client is closed because its
-   * verticle is undeployed or its {@code Vertx} is closed, Vert.x closes the connections at the
-   * same time, so the aborts fail and the multipart uploads stay on the server.
+   * {@link #listMultipartUploads(String, String)} finds it. The same happens when the client is
+   * closed because its verticle is undeployed or its {@code Vertx} is closed.
    * <p>
    * Known issue (Vert.x 5.2.3): an upload that fails, or that closing cuts off, while the server
    * or the network has stopped taking its data leaves its connection open until an idle timeout

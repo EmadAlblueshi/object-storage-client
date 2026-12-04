@@ -91,6 +91,10 @@ class PackagePolicyTest {
     "io.vertx.core.internal.ContextInternal",
     "io.vertx.core.internal.PromiseInternal",
     "io.vertx.core.internal.VertxInternal",
+    // The HTTP client's own scope, so undeploy and Vertx.close() leave it to the client, which
+    // aborts its uploads through it first (owner decision, 2026-12-04)
+    "io.vertx.core.internal.CloseFuture",
+    "io.vertx.core.internal.ContextBuilder",
     // Vert.x's logger, for the warning at client creation (owner decision, 2026-11-25)
     "io.vertx.core.internal.logging.LoggerFactory");
 

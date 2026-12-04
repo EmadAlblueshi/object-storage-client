@@ -3,12 +3,15 @@ package io.github.emadalblueshi.vertx.s3.impl;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
+import io.vertx.core.internal.CloseFuture;
 import io.vertx.core.internal.CloseableResource;
+import io.vertx.core.internal.ContextBuilder;
 import io.vertx.core.internal.ContextInternal;
 import io.vertx.core.internal.PromiseInternal;
 import io.vertx.core.internal.VertxInternal;
@@ -26,6 +29,11 @@ import io.vertx.core.internal.logging.LoggerFactory;
  *   (e.g. verticle undeploy), registered exactly like Vert.x's own {@code HttpClient}
  *   ({@code VertxInternal.registerResource}, which replaces the deprecated
  *   {@code ContextInternal.addCloseHook}).</li>
+ *   <li>{@link #createOwned}: creates the client's {@code HttpClient} in a scope of its own, which
+ *   only the client closes (a context built with its own {@code CloseFuture}, current through
+ *   {@code ContextInternal.dispatch}; owner decision, 2026-12-04). So undeploying the verticle or
+ *   closing the {@code Vertx} closes the client, which still aborts its uploads through the
+ *   {@code HttpClient} before closing it.</li>
  *   <li>{@link #warn}: Vert.x's logger ({@code io.vertx.core.internal.logging}), for the one
  *   warning the library logs (owner decision, 2026-11-25).</li>
  * </ul>
@@ -64,6 +72,42 @@ final class ContextSupport {
   }
 
   /**
+   * Creates a resource that registers itself with the current context's close future, as Vert.x's
+   * {@code HttpClient} does, in a scope of its own: {@code create} runs while a new context is
+   * current, whose close future only {@link Owned#close()} closes. So the resource isn't closed
+   * when the caller's verticle is undeployed or the {@code Vertx} instance is closed, but when its
+   * owner is done with it. {@code create} runs on the calling thread; the new context only makes
+   * its close future the current one. When this returns, the caller's context (or none, on a
+   * non-Vert.x thread) is current again. Whatever {@code create} throws, a
+   * {@code RuntimeException} or an {@code Error}, is thrown here unchanged, after the scope is
+   * closed.
+   */
+  static <T> Owned<T> createOwned(Vertx vertx, Supplier<T> create) {
+    CloseFuture scope = new CloseFuture();
+    ContextBuilder builder = ((VertxInternal) vertx).contextBuilder().withCloseFuture(scope);
+    ContextInternal context = builder.build();
+    AtomicReference<T> created = new AtomicReference<>();
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    // dispatch reports a failure to the context's exception handler instead of throwing it
+    context.dispatch(() -> {
+      try {
+        created.set(create.get());
+      } catch (RuntimeException | Error e) {
+        failure.set(e);
+      }
+    });
+    Throwable failed = failure.get();
+    if (failed != null) {
+      scope.close();
+      if (failed instanceof Error) {
+        throw (Error) failed;
+      }
+      throw (RuntimeException) failed;
+    }
+    return new Owned<>(created.get(), scope);
+  }
+
+  /**
    * Logs {@code message} as a warning through Vert.x's logger named after {@code category}, so it
    * goes wherever Vert.x's own warnings go ({@code java.util.logging} by default, or SLF4J or
    * Log4j 2 when the application uses them). Only for the warning at client creation: the library
@@ -71,6 +115,32 @@ final class ContextSupport {
    */
   static void warn(Class<?> category, String message) {
     LoggerFactory.getLogger(category).warn(message);
+  }
+
+  /** A resource created by {@link #createOwned}, and the scope only its owner closes. */
+  static final class Owned<T> {
+
+    private final T resource;
+    private final CloseFuture scope;
+
+    private Owned(T resource, CloseFuture scope) {
+      this.resource = resource;
+      this.scope = scope;
+    }
+
+    T resource() {
+      return resource;
+    }
+
+    /** Closes the scope, and so whatever is still registered with it. Idempotent. */
+    Future<Void> close() {
+      return scope.close();
+    }
+
+    /** Whether {@link #close()} was called. For tests. */
+    boolean isClosed() {
+      return scope.isClosed();
+    }
   }
 
   /** A resource registered with its owner's close future. */

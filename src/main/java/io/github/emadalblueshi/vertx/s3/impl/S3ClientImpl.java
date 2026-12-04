@@ -594,6 +594,11 @@ public final class S3ClientImpl implements S3Client {
     return registration;
   }
 
+  /** The transport. For tests. */
+  Transport transport() {
+    return transport;
+  }
+
   /** Whether the client is closed (explicitly or by the close hook). For tests. */
   boolean isClosed() {
     return shutdown != null;

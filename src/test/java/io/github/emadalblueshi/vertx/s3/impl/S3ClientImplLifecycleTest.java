@@ -15,8 +15,9 @@ import io.vertx.junit5.VertxExtension;
 import io.vertx.junit5.VertxTestContext;
 
 /**
- * Closing the client's {@code Vertx} runs the close hook. Observed through {@link S3ClientImpl#isClosed()},
- * because a closed Vert.x instance can no longer deliver Future callbacks.
+ * Closing the client's {@code Vertx} runs the close hook, which closes the client's transport.
+ * Observed through {@link S3ClientImpl#isClosed()} and {@link Transport#isClosed()}, because a
+ * closed Vert.x instance can no longer deliver Future callbacks.
  */
 @ExtendWith(NettyLeakCheck.class)
 @ExtendWith(VertxExtension.class)
@@ -30,6 +31,7 @@ class S3ClientImplLifecycleTest {
     assertFalse(client.isClosed());
     other.close().onComplete(testContext.succeeding(v -> testContext.verify(() -> {
       assertTrue(client.isClosed(), "the close hook must have closed the client");
+      assertTrue(client.transport().isClosed(), "and its transport, with the HTTP client's own scope");
       testContext.completeNow();
     })));
   }

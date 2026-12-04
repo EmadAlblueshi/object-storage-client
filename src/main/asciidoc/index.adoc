@@ -602,9 +602,8 @@ multipart upload whose abort didn't finish in time stays on the server, where
 `listMultipartUploads` finds it.
 
 A client created inside a verticle is closed when the verticle is undeployed, and any other client
-when its `Vertx` instance is closed. Vert.x then closes the client's connections at the same time as
-the client, so the aborts fail: the uploads in progress fail, and their multipart uploads stay on
-the server.
+when its `Vertx` instance is closed, in the same way: its uploads in progress are aborted, within
+the same 10 seconds, before its connections are closed.
 
 Set an idle timeout in production (`HttpClientOptions.setIdleTimeout`), longer than the longest
 copy, which may send nothing until it is done. Known issue (Vert.x 5.2.3): an upload that fails, or

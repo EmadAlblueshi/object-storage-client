@@ -243,21 +243,29 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
 
 ## Vert.x internal API policy
 - `io.vertx.core.internal` (`ContextInternal`, `PromiseInternal`, `VertxInternal`,
-  `CloseableResource`, `Closeable`, and `logging.LoggerFactory`) is allowed **only inside `impl`
-  packages**, never in the public API's signatures.
+  `CloseableResource`, `Closeable`, `CloseFuture`, `ContextBuilder`, and `logging.LoggerFactory`) is
+  allowed **only inside `impl` packages**, never in the public API's signatures.
 - Use it for context-bound promises (`ContextInternal.promise()`), resource registration
-  (`VertxInternal.registerResource`, exactly as Vert.x's own `HttpClient` registers itself) and the
-  one warning the library logs (`LoggerFactory`, owner decision 2026-11-25; see "Security"),
-  **only inside `impl.ContextSupport`**, the single class that may import `io.vertx.core.internal`.
+  (`VertxInternal.registerResource`, exactly as Vert.x's own `HttpClient` registers itself), the
+  `HttpClient`'s own scope (a context built by `VertxInternal.contextBuilder()` with its own
+  `CloseFuture`, current through `ContextInternal.dispatch` while the `HttpClient` is created; owner
+  decision, 2026-12-04, see "Closing the client" under "S3 conventions") and the one warning the
+  library logs (`LoggerFactory`, owner decision 2026-11-25; see "Security"), **only inside
+  `impl.ContextSupport`**, the single class that may import `io.vertx.core.internal`.
   The rule-3 guard lists every internal type it uses (`PackagePolicyTest.ALLOWED_INTERNAL_TYPES`):
   another one fails the guard, and a listed type that is no longer used must be removed.
   Everything else goes through `ContextSupport.Caller` (`bind`, `succeeded`, `failed`,
-  `executeBlocking`, `promise`, `onContext`, `runOnContext`), `ContextSupport.Registration` and
-  `ContextSupport.warn`. An explicit `close()` goes through the registration, which unregisters,
-  so a closed client isn't referenced by its context until undeploy. Any other internal API needs
-  explicit approval.
-- **On every Vert.x version bump, re-verify every internal API usage** (compile, plus the
-  context test suite on all three threading models) before merging.
+  `executeBlocking`, `promise`, `onContext`, `runOnContext`), `ContextSupport.Registration`,
+  `ContextSupport.createOwned` (with `ContextSupport.Owned`) and `ContextSupport.warn`. An
+  explicit `close()` goes through the registration, which unregisters, so a closed client isn't
+  referenced by its context until undeploy. Any other internal API needs explicit approval.
+- **On every Vert.x version bump, re-verify every internal API usage** before merging: compile,
+  then run the context test suite on all three threading models, `ContextSupportTest`, and the
+  five undeploy and `Vertx.close()` tests in `StreamingUploadStubTest`, which fail if the
+  `HttpClient` no longer lands in its own scope: `undeployAbortsTheUploadInProgressOnAnEventLoop`,
+  `undeployAbortsTheUploadInProgressOnAWorker`, `undeployAbortsTheUploadInProgressOnAVirtualThread`,
+  `closingVertxAbortsTheUploadOfAClientCreatedInAVerticle` and
+  `closingVertxAbortsTheUploadOfAClientCreatedOutsideAVerticle`.
 
 ## No deprecated APIs
 - No deprecated Vert.x or JDK APIs in `src/main` (including `forRemoval` ones). When an API is
@@ -352,11 +360,13 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   issue below excepted). The grace is a Vert.x `Timer` (`Vertx.timer`), which, unlike `setTimer`,
   isn't cancelled when the context that created it closes. An abort that didn't finish is
   attached as suppressed; its multipart upload stays on the server, where `listMultipartUploads`
-  finds it. On undeploy and `Vertx.close()`, Vert.x closes the client's `HttpClient` at the same
-  time as the client, so the aborts fail and the multipart uploads stay on the server: an open
-  gap, recorded under "Known issues" in the plan (owner decision, 2026-12-04: the fix is for the
-  client to own its `HttpClient`'s lifecycle, not for users to call `close()` in `stop()`). Until
-  it is fixed, the docs promise no abort on undeploy or `Vertx.close()`.
+  finds it. Undeploy and `Vertx.close()` close the client the same way, because the client owns
+  its `HttpClient`'s lifecycle (owner decision, 2026-12-04): `Transport` creates it through
+  `ContextSupport.createOwned`, while a context is current whose close future only the transport
+  closes, so Vert.x registers the `HttpClient` there, not with the creating verticle or the
+  `Vertx`, and the transport closes it after the aborts. Otherwise Vert.x closes the `HttpClient`
+  at the same time as the client, and the aborts fail. Users are never asked to call `close()` in
+  `stop()` instead.
 - **Known issue: a reset request can keep its connection** (Vert.x 5.2.3; owner decision,
   2026-12-04). Resetting an HTTP/1.1 request closes its connection, and Vert.x first writes out
   whatever is queued for it, without limit, while `HttpClient.close()` and `shutdown(timeout)`
@@ -364,8 +374,8 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   closes, while a request's bytes are still queued, because the server or the network stopped
   taking them, the connection stays open until an idle timeout (`HttpClientOptions.setIdleTimeout`)
   or the server closes it, and `close()`, an undeploy or `Vertx.close()` waits for it. A Vert.x
-  bug, not filed yet: the upstream report is drafted and its filing is pending (see "Known issues"
-  in the plan); still present on `5.2.4-SNAPSHOT` and `master` (checked 2026-12-04).
+  bug, Vert.x issue #6614 (https://github.com/eclipse-vertx/vert.x/issues/6614); still present on
+  `5.2.4-SNAPSHOT` and `master` (checked 2026-12-04).
   The library doesn't work around it (owner decision, 2026-12-04: no workarounds): the docs
   recommend an idle timeout in production, and the tests of this case set one. Remove this entry
   and the docs' notes once a Vert.x release fixes it (see "Known issues" in the plan).

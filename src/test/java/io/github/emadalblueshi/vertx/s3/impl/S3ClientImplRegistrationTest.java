@@ -57,6 +57,8 @@ class S3ClientImplRegistrationTest {
       CloseFuture owner = ((ContextInternal) verticleContext.get()).closeFuture();
       testContext.verify(() -> {
         assertTrue(closed.get().isClosed());
+        assertTrue(closed.get().transport().isClosed(), "its transport is closed, with the HTTP client's own scope");
+        assertFalse(open.get().transport().isClosed());
         assertFalse(owner.remove(registered(closed.get())), "an explicitly closed client is no longer registered");
         assertTrue(owner.remove(registered(open.get())), "an open client is registered with the verticle's context");
       });

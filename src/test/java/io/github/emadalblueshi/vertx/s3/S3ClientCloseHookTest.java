@@ -39,8 +39,8 @@ class S3ClientCloseHookTest {
       .compose(v -> created.get().listBuckets())
       .onComplete(testContext.failing(e -> testContext.verify(() -> {
         assertInstanceOf(S3ClientException.class, e);
-        // Exactly our message: Vert.x also closes the inner HttpClient on undeploy, and its own
-        // "closed" failure must not be mistaken for the client's close hook having run.
+        // Exactly our message: the client's close hook ran. An open client would fail to connect,
+        // and a failure of a closed inner HttpClient must not be mistaken for the hook having run.
         assertEquals("The S3 client is closed", e.getMessage());
         testContext.completeNow();
       })));
