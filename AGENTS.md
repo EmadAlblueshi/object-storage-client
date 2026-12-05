@@ -50,11 +50,13 @@ presigned POST, ListBuckets pagination, per-operation timeout settings, a retry 
   owner first.
 - Heavy testing is fine; a large public API is not.
 
-## Core principles (owner decision, 2026-12-04)
+## Core principles (owner decision, 2026-12-04; R1 made precise, owner decision, 2026-12-05)
 Every change is checked against these. A violation is a bug, however old, fixed at its root cause.
 - **R1. Every future completes:** on success, failure, timeout, `close()`, undeploy of the owning
   verticle, `Vertx.close()`, cancel and connection loss; never left pending, never completed
-  twice; every wait the library performs is bounded.
+  twice. Every wait the library itself starts is bounded by the library; waits on the network are
+  bounded by the connection idle timeout, which the docs require in production; any exception is
+  a recorded known issue.
 - **R2. Every failure tells the truth:** not stored, stored or unknown, never confused;
   distinguishable without parsing a message; the docs say how to resolve unknown. Today only an
   `S3ClientException`'s message tells "nothing was sent" from "unknown":
@@ -388,10 +390,13 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   `Vertx`, and the transport closes it after the aborts. Otherwise Vert.x closes the `HttpClient`
   at the same time as the client, and the aborts fail. Users are never asked to call `close()` in
   `stop()` instead.
-- No default idle timeout (owner decision, 2026-12-04): the client keeps Vert.x's default, none.
-  The docs recommend one in production, longer than the longest silence of a request: a copy may
-  send nothing until it is done, and nothing is read while an object stream is paused. A longer
-  one notices a dead connection later, and lets closing wait longer in the known issue below.
+- No default idle timeout (owner decision, 2026-12-04, kept on 2026-12-05 when R1 was made
+  precise): the client keeps Vert.x's default, none. The docs require one in production, in the
+  same words in the README, the manual and the javadoc: "Set an idle timeout in production: it's
+  what bounds a request whose server or network goes silent." They ask for one longer than the
+  longest silence of a request: a copy may send nothing until it is done, and nothing is read
+  while an object stream is paused. A longer one notices a dead connection later, and lets closing
+  wait longer in the known issue below.
 - **Known issue: a reset request can keep its connection** (Vert.x 5.2.3; owner decision,
   2026-12-04). Resetting an HTTP/1.1 request closes its connection, and Vert.x first writes out
   whatever is queued for it, without limit, while `HttpClient.close()` and `shutdown(timeout)`
@@ -402,7 +407,7 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   bug, Vert.x issue #6614 (https://github.com/eclipse-vertx/vert.x/issues/6614); still present on
   `5.2.4-SNAPSHOT` and `master` (checked 2026-12-04).
   The library doesn't work around it (owner decision, 2026-12-04: no workarounds): the docs
-  recommend an idle timeout in production, and the tests of this case set one. Remove this entry
+  require an idle timeout in production, and the tests of this case set one. Remove this entry
   and the docs' notes once a Vert.x release fixes it (see "Known issues" in the plan).
 - **Known issue: a paused object stream's read-ahead leaks when its connection closes** (Vert.x
   5.2.3; owner decision, 2026-12-05). Vert.x queues what it reads for a paused response, and 5.2.3
@@ -412,9 +417,9 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   Vert.x drains the queue. The cause of Vert.x issue #6589
   (https://github.com/eclipse-vertx/vert.x/issues/6589), fixed for 5.2.4 by PR #6597
   (https://github.com/eclipse-vertx/vert.x/pull/6597), in code that clients and servers share. No
-  workaround: the docs state it next to their idle-timeout advice, and no test cuts off a paused
-  object stream until the bump to 5.2.4, which adds one and removes this entry and the docs' notes
-  (see "Known issues" in the plan).
+  workaround: the docs state it where they require an idle timeout, and no test closes the
+  connection of a paused object stream while body data is queued for it until the bump to 5.2.4,
+  which adds one and removes this entry and the docs' notes (see "Known issues" in the plan).
 - Large objects are never buffered in memory. `getObject` (Buffer) is for small objects only and
   is size-capped: it fails with an `S3ClientException` pointing to `getObjectStream` instead of
   buffering a body over the cap. `getObjectStream` streams the body with backpressure.
@@ -448,7 +453,12 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   the object. `ReadStream`'s `pipeTo`, `collect` and `pipe` build their Futures on context-less
   promises, so a pipe's would complete wherever its destination completes `end()`:
   `ObjectStreamImpl` overrides all three (the pipe's `to` through a wrapper) and binds their
-  Futures to the context that calls them, as `cancel()`'s is.
+  Futures to the context that calls them, as `cancel()`'s is. A terminal failure that finds no
+  exception handler is kept and delivered once, on the stream's context and never from inside the
+  setter, to the next exception handler set (owner decision, 2026-12-05): Vert.x reports a closed
+  connection even while the stream is paused, possibly before its consumer attaches, and a
+  cancellation is delivered after `cancel()` returns, so a `collect`, `pipeTo` or `pipe` started
+  afterwards fails instead of waiting forever.
 - CopyObject (owner decisions, 2026-12-04): one request, no UploadPartCopy, within a bucket or
   between buckets of the same account and region. `x-amz-copy-source` is `/bucket/key`, the key
   encoded as in a request path, and signed. Checked before any request, with an
@@ -612,6 +622,13 @@ Only the owner relaxes or drops a gate. After `1.0.0-RC.1`, any public API chang
   for context-less Future factories and confines `io.vertx.core.internal` to `impl.ContextSupport`;
   the other checks that impl classes override every default method returning a `Future` or a
   `Pipe` that their API interfaces inherit from Vert.x, which no source scan sees.
+- A failure that happens before an object stream's consumer attaches (a closed connection, a
+  cancellation) is scripted on a fake response (`impl.ScriptedObjectStream`) in the context
+  suites, so it comes first on every caller kind. Over a real connection, where the order depends
+  on timing, the context suites also have a stub close the connection right after the head, and
+  assert only what holds in every order: `collect`, `pipeTo` and `pipe().to` fail with an
+  `S3ClientException`, on the caller's context. A test that asserts only what holds in every order
+  is deterministic.
 - Virtual-thread tests are tagged `@Tag("virtual-threads")`. They are excluded only in the JDK 11 job.
 - Test code compiles with `--release 11`, same as main. Virtual-thread verticles are deployed
   through the Vert.x API only (`ThreadingModel.VIRTUAL_THREAD`), never through JDK

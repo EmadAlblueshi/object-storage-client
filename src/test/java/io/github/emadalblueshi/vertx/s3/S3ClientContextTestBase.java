@@ -2,12 +2,16 @@ package io.github.emadalblueshi.vertx.s3;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collector;
@@ -22,6 +26,8 @@ import io.github.emadalblueshi.vertx.s3.backend.S3TestBackend;
 import io.github.emadalblueshi.vertx.s3.context.CallerContext;
 import io.github.emadalblueshi.vertx.s3.context.CallerKind;
 import io.github.emadalblueshi.vertx.s3.impl.MultipartTestSupport;
+import io.github.emadalblueshi.vertx.s3.impl.ScriptedObjectStream;
+import io.vertx.core.Context;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Promise;
@@ -342,9 +348,22 @@ abstract class S3ClientContextTestBase {
    */
   private <T> Future<T> consumeCutOffStream(Function<S3ObjectStream, Future<T>> consume) {
     Promise<Void> consuming = Promise.promise();
+    return consumeStubStream(consuming.future(), stream -> {
+      Future<T> consumed = consume.apply(stream);
+      consuming.complete();
+      return consumed;
+    });
+  }
+
+  /**
+   * Gets, then consumes, as the caller, the object stream of a stub server whose response
+   * announces 1024 bytes and sends none; the stub closes the connection once its head is written
+   * and {@code close} has completed.
+   */
+  private <T> Future<T> consumeStubStream(Future<Void> close, Function<S3ObjectStream, Future<T>> consume) {
     return vertx.createHttpServer()
       .requestHandler(request -> request.response().putHeader("Content-Length", "1024").writeHead()
-        .onComplete(head -> consuming.future().onComplete(v -> request.connection().close())))
+        .onComplete(head -> close.onComplete(v -> request.connection().close())))
       .listen(0, "localhost")
       .compose(server -> {
         S3Client stub = S3Client.create(vertx, new S3ClientOptions()
@@ -352,11 +371,7 @@ abstract class S3ClientContextTestBase {
           .setRegion("test-west-1")
           .setCredentials(new S3Credentials("AKIDEXAMPLE", "secret")));
         return caller.assertCompletesOnCallerContext(ctx -> stub.getObjectStream("bucket", "key"))
-          .compose(stream -> caller.assertBoundToCallerContext(ctx -> {
-            Future<T> consumed = consume.apply(stream);
-            consuming.complete();
-            return consumed;
-          }))
+          .compose(stream -> caller.assertBoundToCallerContext(ctx -> consume.apply(stream)))
           .eventually(() -> stub.close().eventually(server::close));
       });
   }
@@ -364,6 +379,151 @@ abstract class S3ClientContextTestBase {
   private static void assertCutOff(Throwable e) {
     assertInstanceOf(S3ClientException.class, e, () -> "expected the cut-off, got " + e);
     assertTrue(e.getMessage().startsWith("The object stream failed"), e.getMessage());
+  }
+
+  /*
+   * A failure that happens before the stream's consumer attaches: Vert.x reports a closed
+   * connection even while the stream is paused, and a cancellation is delivered after cancel()
+   * returns. The failure is scripted on a fake response (ScriptedObjectStream), so it comes first on
+   * every caller kind; over a real connection, the order would depend on timing.
+   */
+
+  @Test
+  void failureBeforeCollectFailsItOnCallerContext(VertxTestContext testContext) {
+    cutOffStream()
+      .compose(scripted -> caller.assertBoundToCallerContext(ctx -> scripted.stream().collect(BUFFERS)))
+      .onComplete(testContext.failing(e -> testContext.verify(() -> {
+        assertCutOff(e);
+        testContext.completeNow();
+      })));
+  }
+
+  @Test
+  void failureBeforePipeToFailsItOnCallerContext(VertxTestContext testContext) {
+    cutOffStream()
+      .compose(scripted -> caller.assertBoundToCallerContext(ctx -> scripted.stream().pipeTo(new BufferSink())))
+      .onComplete(testContext.failing(e -> testContext.verify(() -> {
+        assertCutOff(e);
+        testContext.completeNow();
+      })));
+  }
+
+  @Test
+  void failureBeforePipeFailsItOnCallerContext(VertxTestContext testContext) {
+    cutOffStream()
+      .compose(scripted -> caller.assertBoundToCallerContext(ctx -> scripted.stream().pipe().to(new BufferSink())))
+      .onComplete(testContext.failing(e -> testContext.verify(() -> {
+        assertCutOff(e);
+        testContext.completeNow();
+      })));
+  }
+
+  @Test
+  void cancelBeforePipeToFailsItOnCallerContext(VertxTestContext testContext) {
+    AtomicReference<ScriptedObjectStream> scripted = new AtomicReference<>();
+    caller.assertCompletesOnCallerContext(ctx -> {
+        scripted.set(ScriptedObjectStream.create(vertx));
+        return scripted.get().stream().cancel();
+      })
+      // The cancellation is delivered on the stream's context after cancel() returns: let it come first
+      .compose(v -> caller.assertCompletesOnCallerContext(ctx -> scripted.get().afterQueuedTasks()))
+      .compose(v -> caller.assertBoundToCallerContext(ctx -> scripted.get().stream().pipeTo(new BufferSink())))
+      .onComplete(testContext.failing(e -> testContext.verify(() -> {
+        assertInstanceOf(S3ClientException.class, e, () -> "expected the cancellation, got " + e);
+        assertEquals("The object stream was cancelled", e.getMessage());
+        testContext.completeNow();
+      })));
+  }
+
+  /**
+   * The next exception handler set receives the failure once, on the stream's context and never
+   * from inside the setter, even when it is set twice before it can be called; a handler set after
+   * that receives nothing.
+   */
+  @Test
+  void lateExceptionHandlerIsCalledExactlyOnce(VertxTestContext testContext) {
+    List<Throwable> received = new CopyOnWriteArrayList<>();
+    List<Context> calledOn = new CopyOnWriteArrayList<>();
+    List<Throwable> receivedLater = new CopyOnWriteArrayList<>();
+    AtomicReference<Thread> setting = new AtomicReference<>();
+    AtomicBoolean calledFromSetter = new AtomicBoolean();
+    Handler<Throwable> late = e -> {
+      if (setting.get() == Thread.currentThread()) {
+        calledFromSetter.set(true);
+      }
+      received.add(e);
+      calledOn.add(Vertx.currentContext());
+    };
+    cutOffStream()
+      .compose(scripted -> caller.assertCompletesOnCallerContext(ctx -> {
+          setting.set(Thread.currentThread());
+          scripted.stream().exceptionHandler(late).exceptionHandler(late);
+          setting.set(null);
+          return scripted.afterQueuedTasks();
+        })
+        .compose(v -> caller.assertCompletesOnCallerContext(ctx -> {
+          scripted.stream().exceptionHandler(receivedLater::add);
+          return scripted.afterQueuedTasks();
+        }))
+        .map(scripted))
+      .onComplete(testContext.succeeding(scripted -> testContext.verify(() -> {
+        assertEquals(1, received.size(), () -> "the late handler must be called exactly once, got " + received);
+        assertCutOff(received.get(0));
+        assertSame(scripted.context(), calledOn.get(0), "on the stream's context");
+        assertFalse(calledFromSetter.get(), "never from inside the setter");
+        assertEquals(List.of(), receivedLater, "a handler set afterwards receives nothing");
+        testContext.completeNow();
+      })));
+  }
+
+  /** As the caller, an object stream whose connection is cut off before the caller gets it. */
+  private Future<ScriptedObjectStream> cutOffStream() {
+    return caller.assertCompletesOnCallerContext(ctx -> {
+      ScriptedObjectStream scripted = ScriptedObjectStream.create(vertx);
+      return scripted.cutOff().map(scripted);
+    });
+  }
+
+  /*
+   * The same over a real connection: the stub closes the connection right after the head, and the
+   * consumer attaches without waiting for anything, so the close reaches the stream before or after
+   * it, depending on timing. These tests assert only what holds in every order: the Future fails
+   * with an S3ClientException, on the caller's context.
+   */
+
+  @Test
+  void closeRightAfterTheHeadFailsCollectOnCallerContext(VertxTestContext testContext) {
+    consumeStreamClosedAfterTheHead(stream -> stream.collect(BUFFERS))
+      .onComplete(testContext.failing(e -> testContext.verify(() -> {
+        assertInstanceOf(S3ClientException.class, e, () -> "expected an S3ClientException, got " + e);
+        testContext.completeNow();
+      })));
+  }
+
+  @Test
+  void closeRightAfterTheHeadFailsPipeToOnCallerContext(VertxTestContext testContext) {
+    consumeStreamClosedAfterTheHead(stream -> stream.pipeTo(new BufferSink()))
+      .onComplete(testContext.failing(e -> testContext.verify(() -> {
+        assertInstanceOf(S3ClientException.class, e, () -> "expected an S3ClientException, got " + e);
+        testContext.completeNow();
+      })));
+  }
+
+  @Test
+  void closeRightAfterTheHeadFailsPipeOnCallerContext(VertxTestContext testContext) {
+    consumeStreamClosedAfterTheHead(stream -> stream.pipe().to(new BufferSink()))
+      .onComplete(testContext.failing(e -> testContext.verify(() -> {
+        assertInstanceOf(S3ClientException.class, e, () -> "expected an S3ClientException, got " + e);
+        testContext.completeNow();
+      })));
+  }
+
+  /**
+   * Consumes, as the caller, the object stream of a stub server whose response announces 1024
+   * bytes, sends none and closes the connection at once.
+   */
+  private <T> Future<T> consumeStreamClosedAfterTheHead(Function<S3ObjectStream, Future<T>> consume) {
+    return consumeStubStream(Future.succeededFuture(), consume);
   }
 
   @Test

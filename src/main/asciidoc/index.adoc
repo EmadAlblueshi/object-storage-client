@@ -76,10 +76,11 @@ TLS trust, timeouts and connection pool sizes are configured on the composed Ver
 {@link examples.Examples#transportOptions}
 ----
 
-Set an idle timeout in production, as the example does. Vert.x sets none, so a request whose
-server or network goes silent can wait until the client is closed. With an idle timeout, a request
-whose connection has sent and received nothing for that long fails with an `S3ClientException`,
-and its connection is closed. Choose it longer than the longest silence your requests can have:
+Set an idle timeout in production: it's what bounds a request whose server or network goes silent.
+Neither Vert.x nor the client sets one, so without it such a request waits until the client is
+closed; the example sets one. With an idle timeout, a request whose connection has sent and
+received nothing for that long fails with an `S3ClientException`, and its connection is closed.
+Choose it longer than the longest silence your requests can have:
 
 * A copy may send nothing until it is done (see "Copying objects"). Cut off, its outcome is
 unknown.
@@ -680,10 +681,11 @@ A client created inside a verticle is closed when the verticle is undeployed, an
 when its `Vertx` instance is closed, in the same way: its uploads in progress are aborted, within
 the same 10 seconds, before its connections are closed.
 
-Set an idle timeout in production (see "Transport options"). Known issue (Vert.x 5.2.3): an upload
-that fails, or that closing cuts off, while the server or the network has stopped taking its data
-leaves its connection open until an idle timeout or the server closes it, and closing the client,
-undeploying its verticle or closing Vert.x waits for that.
+Set an idle timeout in production: it's what bounds a request whose server or network goes silent
+(see "Transport options"). Known issue (Vert.x 5.2.3): an upload that fails, or that closing cuts
+off, while the server or the network has stopped taking its data leaves its connection open until
+an idle timeout or the server closes it, and closing the client, undeploying its verticle or
+closing Vert.x waits for that.
 
 [source,$lang]
 ----

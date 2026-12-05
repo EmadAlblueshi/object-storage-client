@@ -184,11 +184,11 @@ public class S3ClientOptions {
    * Default host, default port and {@code ssl} must be left at their defaults: they are
    * derived from the endpoint.
    * <p>
-   * Set an idle timeout in production ({@code setIdleTimeout}): Vert.x sets none, so a request
-   * whose server or network goes silent can wait until the client is closed. Make it longer than
-   * the longest silence of your requests: a
-   * {@linkplain S3Client#copyObject(String, String, String, String) copy} may send nothing until
-   * it is done, and nothing is read while an object stream is paused.
+   * Set an idle timeout in production: it's what bounds a request whose server or network goes
+   * silent. Neither Vert.x nor the client sets one, so without it such a request waits until the
+   * client is closed. Set it with {@code setIdleTimeout}, longer than the longest silence of your
+   * requests: a {@linkplain S3Client#copyObject(String, String, String, String) copy} may send
+   * nothing until it is done, and nothing is read while an object stream is paused.
    * <p>
    * Never enable {@code logActivity} in production: Netty then logs every byte the client sends
    * and receives, credentials included ({@code Authorization}, {@code X-Amz-Security-Token}), and

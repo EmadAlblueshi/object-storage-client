@@ -238,11 +238,12 @@ for the transfers you run at once, and set `setMaxWaitQueueSize` to fail fast in
 without bound. With virtual-hosted-style addressing each bucket is a separate host, with its own
 pool.
 
-*Timeouts.* Vert.x sets no idle timeout, so a request whose storage or network goes silent can wait
-until the client is closed. Set one with `getHttpClientOptions().setIdleTimeout`, longer than the
-longest silence of your requests: a copy may send nothing until it is done, which takes longer the
-larger the object and the busier the storage, and nothing is read while an object stream is paused
-by a slow consumer. A request cut off by the idle timeout fails, and a cut-off copy's outcome is
+*Timeouts.* Set an idle timeout in production: it's what bounds a request whose server or network
+goes silent. Neither Vert.x nor the client sets one, so without it such a request waits until the
+client is closed. Set it with `getHttpClientOptions().setIdleTimeout`, longer than the longest
+silence of your requests: a copy may send nothing until it is done, which takes longer the larger
+the object and the busier the storage, and nothing is read while an object stream is paused by a
+slow consumer. A request cut off by the idle timeout fails, and a cut-off copy's outcome is
 unknown. Known issue (Vert.x 5.2.3, fixed upstream for 5.2.4): when an idle timeout or the storage
 closes the connection of a paused object stream, Vert.x doesn't release the few pooled buffers it
 had already read for it.

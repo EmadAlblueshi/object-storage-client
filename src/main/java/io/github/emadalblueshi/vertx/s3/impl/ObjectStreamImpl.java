@@ -28,7 +28,11 @@ import io.vertx.core.streams.WriteStream;
  * context), and a listener attached to a complete one would run on the attaching thread. Their
  * Futures are bound to the context that calls them, as {@link #cancel()}'s is (Vert.x rule 3).
  * <p>
- * At most one terminal event is delivered: end, failure, or the cancellation failure.
+ * At most one terminal event is delivered: end, failure, or the cancellation failure. A failure
+ * that finds no exception handler is kept and delivered, once, on the stream's context, to the
+ * next one set: Vert.x reports a closed connection even while the stream is paused, possibly
+ * before its consumer has attached, and a {@code collect}, {@code pipeTo} or {@code pipe} started
+ * afterwards would otherwise wait forever.
  */
 final class ObjectStreamImpl implements S3ObjectStream {
 
@@ -39,9 +43,11 @@ final class ObjectStreamImpl implements S3ObjectStream {
   private Handler<Buffer> handler;
   private Handler<Void> endHandler;
   private Handler<Throwable> exceptionHandler;
-  /** A terminal event was delivered (end, failure or cancellation). */
+  /** A terminal event happened (end, failure or cancellation). */
   private boolean done;
   private boolean cancelled;
+  /** The terminal failure while no exception handler has received it, kept for the next one set. */
+  private S3ClientException unreported;
 
   ObjectStreamImpl(Vertx vertx, ContextSupport.Caller owner, HttpClientResponse response, S3ObjectMetadata metadata) {
     this.vertx = vertx;
@@ -96,8 +102,16 @@ final class ObjectStreamImpl implements S3ObjectStream {
   }
 
   @Override
-  public synchronized S3ObjectStream exceptionHandler(Handler<Throwable> handler) {
-    this.exceptionHandler = handler;
+  public S3ObjectStream exceptionHandler(Handler<Throwable> handler) {
+    boolean report;
+    synchronized (this) {
+      this.exceptionHandler = handler;
+      report = handler != null && unreported != null;
+    }
+    if (report) {
+      // Delivered later on the stream's context, never from inside this setter
+      owner.runOnContext(this::report);
+    }
     return this;
   }
 
@@ -175,17 +189,29 @@ final class ObjectStreamImpl implements S3ObjectStream {
   }
 
   private void fail(S3ClientException error) {
-    Handler<Throwable> h;
     synchronized (this) {
       if (done) {
         return;
       }
       done = true;
+      unreported = error;
+    }
+    report();
+  }
+
+  /** Delivers the terminal failure to the exception handler, once, or leaves it for the next one set. */
+  private void report() {
+    Handler<Throwable> h;
+    S3ClientException error;
+    synchronized (this) {
       h = exceptionHandler;
+      error = unreported;
+      if (h == null || error == null) {
+        return;
+      }
+      unreported = null;
     }
-    if (h != null) {
-      h.handle(error);
-    }
+    h.handle(error);
   }
 
   private static S3ClientException cancelledException() {

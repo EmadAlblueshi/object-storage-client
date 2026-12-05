@@ -19,7 +19,10 @@ import io.vertx.core.streams.ReadStream;
  * {@code pipeTo}, {@code collect} and a {@linkplain #pipe() pipe}'s {@code to} complete on the
  * context that calls them, as {@link #cancel()}'s does, even when the destination belongs to
  * another context. A failure while reading is reported to the
- * {@linkplain #exceptionHandler exception handler} as an {@link S3ClientException}.
+ * {@linkplain #exceptionHandler exception handler} as an {@link S3ClientException}. One that occurs
+ * before an exception handler is set, such as a connection lost while the stream waits paused, is
+ * reported, once, to the next one set: a {@code pipeTo}, {@code collect} or
+ * {@linkplain #pipe() pipe} started afterwards fails with it instead of waiting.
  * <p>
  * <strong>Consume or cancel it.</strong> Until the stream ends, it holds a pooled HTTP
  * connection. A stream you don't read to the end must be {@linkplain #cancel() cancelled};
@@ -35,8 +38,9 @@ public interface S3ObjectStream extends ReadStream<Buffer> {
   /**
    * Stops the download and releases its connection, closing it (not reused) if the response is
    * still arriving. Idempotent, and a no-op once the stream has ended. If the stream hadn't ended
-   * or failed, its exception handler then receives an {@link S3ClientException} saying it was
-   * cancelled, so a pipe fails instead of hanging; no data or end event follows.
+   * or failed, its exception handler (the next one set, if none is set yet) then receives an
+   * {@link S3ClientException} saying it was cancelled, so a pipe fails instead of hanging, even one
+   * started after the cancellation; no data or end event follows.
    *
    * @return a future completed on the caller's context once the cancellation is done; it never
    *     fails (if the response had already ended, there is nothing left to close)

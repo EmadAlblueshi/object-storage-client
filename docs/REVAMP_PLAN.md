@@ -1324,7 +1324,12 @@ part uploads. Design decisions (owner, 2026-11-22):
     holds for every operation. No library default (owner decision, 2026-12-04): the docs step
     says production clients should set an idle timeout, with the trade-off for long, silent
     copies, and the integration step measures whether Silo and Ceph send anything during a long
-    copy.
+    copy. R1 made precise (owner decision, 2026-12-05): every wait the library itself starts is
+    bounded by the library; waits on the network are bounded by the connection idle timeout,
+    which the docs require in production; any exception is a recorded known issue. Still no
+    library default: the 2026-12-04 decision stands. The README, the manual, the javadoc and
+    AGENTS.md state the requirement in the same words: "Set an idle timeout in production: it's
+    what bounds a request whose server or network goes silent."
   - **Every failure tells the truth (R2):** an error answered by the server means nothing was
     copied; a `502`, `503` or `504` without an S3 error code may come from a proxy while the copy
     goes on, and counts as unknown. An `S3ClientException` from an argument check or a closed
@@ -1511,6 +1516,43 @@ part uploads. Design decisions (owner, 2026-11-22):
     first listener, which ran on the server's event loop, the others at the listener attached
     from a plain thread, which ran on that thread; the new guard failed for `pipe` and `pipeTo`
     (`collect` was already overridden, to resume the stream: only the context tests catch it).
+- **Known bug in `1.0.0-RC.1`: a failure before an object stream's consumer attached was lost**
+  (owner decision, 2026-12-05: a library bug, against R1 and R2, fixed at its root in its own
+  step, before the release commit).
+  - What happened: an object stream is handed out paused, and Vert.x reports a closed connection
+    to a response's exception handler even while it is paused. When the connection closed before
+    anything consumed the stream (an idle timeout, the server, the network), the stream recorded
+    its one terminal event, found no exception handler and dropped the failure: a `collect`,
+    `pipeTo` or `pipe().to` started afterwards waited forever, and so did an exception handler
+    set later, with no error to say why. A `cancel()` before a pipe did the same, against its
+    javadoc: the cancellation is delivered on the stream's context after `cancel()` returns.
+    Found while writing the tests of the fix above; a scratch probe on a stub that closes the
+    connection after the head showed `collect` and `pipeTo`, called 500 ms after the close,
+    still pending 3 s later.
+  - Fixed in `1.0.0-RC.2`: `ObjectStreamImpl` keeps a terminal failure that found no exception
+    handler and delivers it once, on the stream's context and never from inside the setter, to
+    the next exception handler set.
+  - Tests: the context suites (all four caller kinds) cut a stream's connection off before
+    `collect`, `pipeTo` and `pipe().to`, cancel a stream before `pipeTo`, and set an exception
+    handler twice after the cut-off: it is called exactly once, on the stream's context and not
+    from inside the setter, and a handler set after it is never called. The failure is scripted
+    on a fake response (`impl.ScriptedObjectStream`), so it comes before the consumer on every
+    caller kind, whatever the timing. Scratch control, with `ObjectStreamImpl` as before: all 20
+    new context tests failed on JDK 21, the 16 that consume a cut-off or cancelled stream when
+    the harness gave up on their pending Future after 10 s, the four late-handler ones because
+    the handler was never called; the 24 tests of the fix above passed. Over a real connection
+    (owner decision, 2026-12-05), the context suites also have a stub send a head announcing 1024
+    bytes and close the connection at once, and call `collect`, `pipeTo` and `pipe().to` without
+    waiting for anything: the close reaches the stream before or after the consumer attaches, so
+    these tests assert only what holds in every order, a failure with an `S3ClientException` on
+    the caller's context. With the fix, 20 runs of these 12 tests passed, with no leak report.
+    Without it, each of 10 runs hung somewhere: 46 of the 120 tests timed out, on the worker
+    (25), virtual-thread (17) and non-Vert.x (4) callers, in `collect`, `pipeTo` and
+    `pipe().to` alike, and none on the event loop, where the consumer attached first every time.
+    A scratch probe that labelled each test's order (a print in `ObjectStreamImpl`, not
+    committed) matched them exactly: without the fix, the 22 of 60 tests in five runs where the
+    close came first were the 22 that hung; with the fix, 34 of 120 in ten runs saw the close
+    first, and all passed.
 - **`S3ClientException.isRequestSent()`, `1.0.0-RC.3`** (owner decision, 2026-12-04): an
   `S3ClientException` means either that nothing was sent (an argument check, a closed client) or
   that the request was sent and the outcome is unknown (a lost connection, an idle timeout, a
@@ -1577,7 +1619,7 @@ part uploads. Design decisions (owner, 2026-11-22):
     reproducer gives the same output, and the code involved (`VertxConnection.writeClose`, its
     `ShutdownEvent` handling) is unchanged. A different bug from #6589 (fixed by PR #6597, which
     that `5.2.4-SNAPSHOT` build already includes).
-  - In the library: no workaround. The docs recommend an idle timeout in production (the
+  - In the library: no workaround. The docs require an idle timeout in production (the
     `close()` javadoc, the manual's "Transport options" and "Closing", the README's "Timeouts"
     and "Graceful shutdown"), AGENTS.md records the issue, and the stalled-server stub tests set a
     1 s idle timeout.
@@ -1607,8 +1649,9 @@ part uploads. Design decisions (owner, 2026-11-22):
     `VertxConnection.handleClosed`, releases the queue, and `VertxConnection` serves clients and
     servers alike. 5.2.4 isn't released yet (Maven Central, checked 2026-12-05).
   - In the library: no workaround. The manual ("Streaming objects of any size") and the README
-    ("Timeouts") state it next to the idle-timeout advice, and AGENTS.md records it. No committed
-    test cuts off a paused object stream: on 5.2.3, the leak check would fail it.
+    ("Timeouts") state it where they require an idle timeout, and AGENTS.md records it. No
+    committed test closes the connection of a paused object stream while body data is queued for
+    it: on 5.2.3, the leak check would fail it.
   - Removal: the bump to 5.2.4 (`1.0.0-RC.3`) adds that test to the stub suites, under the leak
     check. Once it passes, the bump removes the docs' notes, the AGENTS.md entry and this entry.
 
